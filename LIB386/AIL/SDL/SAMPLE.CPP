@@ -321,14 +321,16 @@ static void MixVoices(S16 *out, int numFrames) {
 
 static S16 mixChunkBuf[MIX_CHUNK_FRAMES * 2];
 
-/* Device-service starvation probe. The device pulls at a steady cadence
-   (MIX_CHUNK_FRAMES at SAMPLE_RATE ≈ 23 ms); a callback gap beyond ~3 chunk
-   durations while unpaused means the OS starved the audio thread long enough
-   for an audible dropout. Counted on the audio thread, read from the game
-   thread -- atomic. Pause resets the gap anchor so pause/resume never counts. */
+/* Starvation probe. Counts occasions where the device asked for audio and the
+   mixer had nothing queued ahead of it -- the condition that is actually
+   audible -- rather than timing the gaps between callbacks. Callback cadence is
+   the wrong signal: SDL is free to vary how much it requests per call, and a
+   device pause (focus loss, the menu) legitimately stops callbacks entirely,
+   both of which a gap timer reports as dropouts.
+
+   Counted on the audio thread, read from the game thread, so the counter is
+   atomic. Reset alongside a perftrace capture so a run's number is its own. */
 static SDL_AtomicInt s_underrunCount;
-static Uint64 s_lastCallbackNs = 0;
-#define UNDERRUN_GAP_NS ((Uint64)3 * MIX_CHUNK_FRAMES * 1000000000ULL / SAMPLE_RATE)
 
 U32 GetAudioUnderrunCount(void) {
     return (U32)SDL_GetAtomicInt(&s_underrunCount);
@@ -342,15 +344,15 @@ static void SDLCALL SampleStreamCallback(void *userdata, SDL_AudioStream *stream
                                          int additional_amount, int total_amount) {
     (void)userdata;
     (void)total_amount;
-    if (samplesPaused || additional_amount <= 0) {
-        s_lastCallbackNs = 0; // paused/idle gaps are not underruns
+    if (samplesPaused || additional_amount <= 0)
         return;
-    }
 
-    const Uint64 nowNs = SDL_GetTicksNS();
-    if (s_lastCallbackNs != 0 && nowNs - s_lastCallbackNs > UNDERRUN_GAP_NS)
+    /* The device is asking for more than the stream still holds: whatever it
+       plays before this refill lands is a gap the listener can hear. Sampled
+       before refilling, so a healthy stream (queue ahead of the request) never
+       counts. */
+    if (SDL_GetAudioStreamQueued(stream) <= 0)
         SDL_AddAtomicInt(&s_underrunCount, 1);
-    s_lastCallbackNs = nowNs;
     int bytesLeft = additional_amount;
     while (bytesLeft > 0) {
         int frames = bytesLeft / (2 * (int)sizeof(S16));
