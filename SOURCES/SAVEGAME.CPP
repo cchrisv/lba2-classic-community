@@ -26,6 +26,8 @@
 #include <SYSTEM/LZ.H>
 #include <SYSTEM/STRING.H>
 
+#include "SAVE_NAMES.H"
+
 #include <dirent.h>
 #include "SAVEGAME_LOAD_BOUNDS.H"
 
@@ -524,31 +526,43 @@ else
 return (S32)saved;
 }
 
-/* Sweep stale atomic-write temps from the save directory. A kill mid-save
-   leaves "<name>.LBA.tmp.<pid>.<n>" behind; nothing else in the save dir ever
-   matches ".LBA.tmp.". Deleting them here keeps them out of every later
-   directory scan (the save-slot list matches *.LBA names) and reclaims the
-   space. Best-effort: an undeletable file is logged and skipped. */
-void SaveGame_SweepStaleTemps(void) {
+/* Sweep stale atomic-write temps from the save directories. A kill mid-save
+   leaves "<name>.LBA.tmp.<pid>.<counter>" behind. Matching is end-anchored via
+   SaveName_IsAtomicTemp: player names may themselves contain ".LBA.tmp.", and
+   such a file still ends in ".LBA" -- it is a save, not scratch, and must
+   survive. Both the save root and the bugs subdirectory are swept, since bug
+   saves write through the same path. Best-effort: an undeletable file is
+   logged and skipped. */
+static void SweepTempsIn(const char *dirPath,
+                         void (*pathFor)(char *, U16, const char *)) {
     char pathname[ADELINE_MAX_PATH];
     DIR *dir;
     struct dirent *file;
 
-    GetSavePath(pathname, ADELINE_MAX_PATH, NULL);
-    dir = opendir(pathname);
+    dir = opendir(dirPath);
     if (dir == NULL)
         return;
 
     while ((file = readdir(dir)) != NULL) {
-        if (ade_strcasestr(file->d_name, ".LBA.tmp.") != NULL) {
-            GetSavePath(pathname, ADELINE_MAX_PATH, file->d_name);
-            if (Delete(pathname))
-                Log_Debug("save: swept stale temp \"%s\"", pathname);
-            else
-                Log_Warn("save: could not sweep stale temp \"%s\"", pathname);
-        }
+        if (!SaveName_IsAtomicTemp(file->d_name))
+            continue;
+        pathFor(pathname, (U16)ADELINE_MAX_PATH, file->d_name);
+        if (Delete(pathname))
+            Log_Debug("save: swept stale temp \"%s\"", pathname);
+        else
+            Log_Warn("save: could not sweep stale temp \"%s\"", pathname);
     }
     closedir(dir);
+}
+
+void SaveGame_SweepStaleTemps(void) {
+    char root[ADELINE_MAX_PATH];
+
+    GetSavePath(root, ADELINE_MAX_PATH, NULL);
+    SweepTempsIn(root, GetSavePath);
+
+    GetBugPath(root, ADELINE_MAX_PATH, NULL);
+    SweepTempsIn(root, GetBugPath);
 }
 
 // Version 4 : LBA II only !! (LoadSize + read limit via SaveLoadFileToScreen)

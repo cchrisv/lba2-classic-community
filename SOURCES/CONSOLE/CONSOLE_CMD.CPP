@@ -13,6 +13,7 @@
 #include <AIL/SAMPLE.H>
 #include "../DISKFUNC.H"
 #include "../SAVEGAME.H"
+#include "../SAVE_NAMES.H"
 #include "../INPUT.H"
 #include "../CONTROL.H" // Control_Input* harness input timeline
 #include "../JOYSTICK.H"
@@ -115,7 +116,7 @@ static void cmd_load(int argc, const char *argv[]) {
     dir = opendir(pathname);
     if (dir) {
         while ((file = readdir(dir)) != NULL) {
-            if (ade_strcasestr(file->d_name, ".LBA") == NULL)
+            if (!SaveName_IsSaveFile(file->d_name))
                 continue;
             GetSavePath(pathname, ADELINE_MAX_PATH, file->d_name);
             struct stat st;
@@ -1191,7 +1192,7 @@ static void cmd_listsaves(int argc, const char *argv[]) {
         return;
     }
     while ((file = readdir(dir)) != NULL) {
-        if (ade_strcasestr(file->d_name, ".LBA") == NULL)
+        if (!SaveName_IsSaveFile(file->d_name))
             continue;
         GetSavePath(pathname, ADELINE_MAX_PATH, file->d_name);
         struct stat st;
@@ -1234,7 +1235,7 @@ static void cmd_listbugs(int argc, const char *argv[]) {
         return;
     }
     while ((file = readdir(dir)) != NULL) {
-        if (ade_strcasestr(file->d_name, ".LBA") != NULL) {
+        if (SaveName_IsSaveFile(file->d_name)) {
             Console_Print("  %s", file->d_name);
             nb++;
         }

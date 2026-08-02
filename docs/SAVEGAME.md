@@ -52,7 +52,18 @@ Path resolution: `GetSavePath(outPath, pathMaxSize, saveFilename)` → `<userDir
 
 ## Save pipeline (`SaveGame`)
 
-**Durability and failure semantics.** `Save()` ([LIB386/SYSTEM/LOADSAVE.CPP](../LIB386/SYSTEM/LOADSAVE.CPP)) writes through the atomic-write path (`WriteFileAtomic`: temp + fsync + rename, plus a best-effort parent-directory fsync at commit), so an interrupted save leaves the destination holding its previous complete content, never a truncation. `SaveGame()` returns 1/0; every player-facing "saved" confirmation (menu save, quick-save, bug save, console `savebug`) is gated on it, a failure logs at warning level, and a save renamed to a new slot deletes its old file only after the new file has committed (with a same-path guard for same-name overwrites). Interrupted saves can leave `<name>.LBA.tmp.<pid>.<n>` scratch files; `SaveGame_SweepStaleTemps()` deletes them at startup, and the save-slot scans match names by `.LBA` *suffix* so a stray temp can never appear as a slot. Near the `ADELINE_MAX_PATH` limit (where the temp suffix cannot fit), `Save()` falls back to a direct write rather than rejecting a path the filesystem accepts.
+**Durability and failure semantics.** `Save()` ([LIB386/SYSTEM/LOADSAVE.CPP](../LIB386/SYSTEM/LOADSAVE.CPP)) writes through the atomic-write path (`WriteFileAtomic` → `OpenWriteAtomic`/`CommitWriteAtomic`: temp + fsync + rename, then a best-effort parent-directory fsync so the rename survives power loss), so an interrupted save leaves the destination holding its previous complete content, never a truncation.
+
+`SaveGame()` returns 1/0; every player-facing "saved" confirmation (menu save, quick-save, bug save, console `savebug`) is gated on it, a failure logs at warning level, and a save renamed to a new slot deletes its old file only after the new file has committed (with a same-path guard for same-name overwrites).
+
+Interrupted saves can leave `<name>.LBA.tmp.<pid>.<counter>` scratch files. Filename classification is centralised in [SOURCES/SAVE_NAMES.CPP](../SOURCES/SAVE_NAMES.CPP) (host-tested in `tests/save_names`) and used by every scan — menu slot lists, console `load`/`listsaves`/`listbugs`, and the sweeper:
+
+- `SaveName_IsSaveFile` — ends with `.LBA`, so a scratch file is never listed as a slot.
+- `SaveName_IsAtomicTemp` — matches only `<name>.LBA.tmp.<digits>.<digits>` **to the end of the name**. Player names may contain dots (and even `.LBA.tmp.`), so a file such as `notes.LBA.tmp.backup.LBA` is a real save and is never swept.
+
+`SaveGame_SweepStaleTemps()` runs at startup over both the save root and `save/bugs/`.
+
+**One exception to crash-safety:** a destination longer than `ADELINE_MAX_PATH` minus the temp suffix (28 chars worst case) cannot be written atomically. Rather than refuse a path the filesystem accepts, `Save()` writes it directly and logs a warning; such a write is not interruption-safe.
 
 Order in [SOURCES/SAVEGAME.CPP](../SOURCES/SAVEGAME.CPP) (retail path):
 
