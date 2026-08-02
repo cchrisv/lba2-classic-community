@@ -31,6 +31,11 @@ void LifecycleSave_Cancel(void) {
      - a cinematic owns the framebuffer and its own wall-clock loop
      - a cube change is in flight, so world state is between scenes */
 static bool SafeToSaveNow(void) {
+    /* Implicit-save suppression: this write is implicit by definition (nobody
+       asked for it), so it honours the same switch AutoSaveGame does. A
+       harness run must not rewrite the player's Resume slot. */
+    if (Save_AutoDisabled())
+        return false;
     if (!GameInProgress)
         return false;
     if (!SavingEnable)
