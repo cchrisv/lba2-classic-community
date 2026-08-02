@@ -83,6 +83,7 @@ These mirror the classic key-sequence cheats; you can type their name directly a
 | **video** ... | Video commands: `video log <0|1>`. Toggle PlayAcf diagnostic logging (video name, path, language for INTRO). |
 | **loglevel** [debug\|info\|warn\|error] | Show or set the master log level. It gates every sink at once (this console, `adeline.log`, and the terminal), so lowering it to `debug` reveals `Log_Debug` detail everywhere. No args prints the current level. Default `info`; also set at launch with `--log-level` or the `LBA2_LOG_LEVEL` env var. |
 | **resolution** [&lt;n&gt; \| WxH \| native \| --all] | Runtime render-resolution switch (see [RUNTIME_RESOLUTION.md](RUNTIME_RESOLUTION.md)). No args = list recommended modes + current. Numeric picks by index from that list; `WxH` is arbitrary (W%8==0, range 320x200..1920x1080); `native` snaps to the current display; `--all` expands to the advanced catalog. After a successful switch, a 15 s keep/revert dialog appears: Keep persists to `lba2.cfg` ResolutionX/Y; Revert / timeout restores the previous mode. |
+| **framelimit** [off \| 15..240] | Present-side frame cap independent of vsync (no args = show state). A pacing backstop where vsync misbehaves (driver differences, unthrottled occluded windows) and a battery/thermal budget cap on handhelds. Presentation only — the fixed-timestep sim keeps game speed correct at any presented rate. Persists to `lba2.cfg` (`FrameLimit` key, 0 = off). |
 | **exit**      | Exit the game immediately (clean shutdown). |
 
 ## CVars

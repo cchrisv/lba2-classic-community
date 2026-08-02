@@ -50,6 +50,46 @@ static void SetLogicalPresentation(U32 resX, U32 resY) {
     }
 }
 
+/* --- Frame limiter -----------------------------------------------------------
+   Present-side frame cap, independent of vsync. Vsync alone is not a reliable
+   pacer: it behaves differently across Metal/GL/Android drivers, does nothing
+   when the compositor unthrottles occluded windows, and offers no way to cap
+   below the display refresh (battery / thermal budget on handhelds). 0 = off.
+   Deadline-based: the next deadline advances by exactly one period per frame
+   (no drift accumulation); if we fall behind by more than two periods (scene
+   hitch, window drag), re-anchor instead of sprinting to catch up. */
+static Uint64 frameLimitPeriodNs = 0;
+static Uint64 frameLimitDeadlineNs = 0;
+
+void Window_SetFrameLimit(int fps) {
+    if (fps <= 0) {
+        frameLimitPeriodNs = 0;
+        frameLimitDeadlineNs = 0;
+        return;
+    }
+    frameLimitPeriodNs = SDL_NS_PER_SECOND / (Uint64)fps;
+    frameLimitDeadlineNs = 0; // re-anchor on the next present
+}
+
+static void FrameLimitPace(void) {
+    if (frameLimitPeriodNs == 0)
+        return;
+
+    const Uint64 now = SDL_GetTicksNS();
+
+    if (frameLimitDeadlineNs == 0)
+        frameLimitDeadlineNs = now + frameLimitPeriodNs;
+
+    if (now < frameLimitDeadlineNs) {
+        SDL_DelayPrecise(frameLimitDeadlineNs - now);
+        frameLimitDeadlineNs += frameLimitPeriodNs;
+    } else if (now - frameLimitDeadlineNs > 2 * frameLimitPeriodNs) {
+        frameLimitDeadlineNs = now + frameLimitPeriodNs; // re-anchor, no sprint
+    } else {
+        frameLimitDeadlineNs += frameLimitPeriodNs;
+    }
+}
+
 static void PresentCurrentTexture() {
     assert(sdlRenderer != NULL);
     assert(sdlTexture != NULL);
@@ -58,6 +98,7 @@ static void PresentCurrentTexture() {
     SDL_RenderClear(sdlRenderer);
     SDL_RenderTexture(sdlRenderer, sdlTexture, NULL, NULL);
     SDL_RenderPresent(sdlRenderer);
+    FrameLimitPace();
 }
 
 // --- Initialization ----------------------------------------------------------
