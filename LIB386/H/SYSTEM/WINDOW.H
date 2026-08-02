@@ -75,7 +75,9 @@ void HandleEventsWindow(const void *event);
 // inside AppFocusAudio_OnChange ensures one pause and one resume per focus
 // cycle, mirroring the original PauseMiles/ResumeMiles + `milespaused`. The
 // policy lives in FOCUS_AUDIO.CPP (no SDL) so the guard is host-testable.
-// Either hook may be NULL.
+// Install the pause/resume hooks as a pair. An incomplete or late
+// registration never replays a focus edge: a focus pause can only have the
+// matching resume callback that was present when it was issued.
 typedef void (*AppFocusAudioFn)(void);
 void SetAppFocusAudioHooks(AppFocusAudioFn onFocusLost, AppFocusAudioFn onFocusGained);
 void AppFocusAudio_OnChange(bool gainedFocus);
