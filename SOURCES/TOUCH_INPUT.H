@@ -40,6 +40,13 @@ void TouchOverlay_Render(U32 *frameBuffer, U32 pitch, U32 width, U32 height,
  * runtime by TouchOverlay_Enable / TouchOverlay_Disable. */
 S32 TouchOverlay_IsActive(void);
 void TouchOverlay_SetActive(S32 active);
+
+/* Follow gamepad presence: hide the overlay while a pad is connected, show it
+   again when the last pad disconnects. Call once per frame. A manual
+   show/hide by the player pins the state for the session -- see
+   TouchOverlay_NoteManualToggle. No-op off Android and on Android TV. */
+void TouchOverlay_UpdateForGamepad(void);
+void TouchOverlay_NoteManualToggle(void);
 void ApplyVirtualKeys(void);
 
 #ifdef __cplusplus

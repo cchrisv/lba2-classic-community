@@ -155,6 +155,12 @@ The on-screen virtual gamepad uses the following layout:
 The layout is defined in `SOURCES/TOUCH_INPUT.CPP` and can be customised
 by editing the `kButtons[]` table (normalised 0..1 coordinates).
 
+**Gamepad auto-hide.** The overlay follows gamepad presence: connecting a pad
+(or booting a handheld with built-in controls) hides it, and the last
+disconnect brings it back. Tapping **HIDE** is a deliberate choice and pins the
+overlay's state for the rest of the session, overriding the heuristic. Android
+TV is unaffected — the overlay is already disabled there at init.
+
 ## Limitations
 
 - **Software renderer**: The game uses a software 8-bit→ARGB pipeline.

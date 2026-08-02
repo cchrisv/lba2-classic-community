@@ -834,6 +834,11 @@ restartloop:
 
         Perftrace_FrameBegin();
 
+        /* Touch overlay follows gamepad presence (Android): a connected pad
+           hides it, the last disconnect brings it back. Cheap; no-op
+           elsewhere. */
+        TouchOverlay_UpdateForGamepad();
+
         /* Runtime resolution-switch keep/revert dialog. Pending whenever
            cmd_resolution (or a future menu path) fires a switch; runs once
            per pending arming, then clears itself. Drives its own modal tick
