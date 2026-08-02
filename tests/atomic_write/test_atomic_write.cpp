@@ -239,9 +239,9 @@ int main() {
     }
 
     // ── Test 10: Save() (game saves / screenshots) rides the atomic path ────
-    // LOADSAVE.CPP's Save() historically opened the destination directly, so a
-    // kill mid-save could truncate the previous save file. It now routes
-    // through WriteFileAtomic: same 1/0 contract, crash-safe replace.
+    // Save() commits through WriteFileAtomic: 1/0 contract, interruption-safe
+    // replace, direct-write fallback only when the temp suffix cannot fit the
+    // path buffer.
     {
         // Success: content lands, no scratch remains.
         const std::string data = "SAVEGAME-PAYLOAD";
@@ -255,12 +255,58 @@ int main() {
         CHECK(ReadRaw(kPath) == data2);
         CHECK(CountTempFiles() == 0);
 
-        // Failure (unreachable parent dir): reports 0 -- callers can now tell
-        // the player instead of logging success over a lost save.
+        // Failure (unreachable parent dir): reports 0 -- callers gate their
+        // "saved" confirmation on this instead of celebrating a lost save.
         const char *badPath = "no_such_dir_atomic_save/sub/current.lba";
         CHECK(Save((char *)badPath, (void *)data.data(), (U32)data.size()) == 0);
         CHECK(!FileExists(badPath));
     }
+
+    // ── Test 11: Save() round-trips a save-sized payload (> one chunk) ──────
+    // Real .lba saves are tens-to-hundreds of KB; exercise a payload well past
+    // any single-write chunking in the write path.
+    {
+        std::string big(200 * 1024, '\0');
+        for (size_t i = 0; i < big.size(); i++)
+            big[i] = (char)(i * 31 + (i >> 8));
+        CHECK(Save((char *)kPath, (void *)big.data(), (U32)big.size()) == 1);
+        CHECK(ReadRaw(kPath) == big);
+        CHECK(CountTempFiles() == 0);
+    }
+
+    // ── Test 12: near-limit path falls back to a direct write and succeeds ──
+    // The atomic writer needs headroom for ".tmp.<pid>.<n>"; a destination
+    // whose length the filesystem accepts but the temp suffix would overflow
+    // must still save (via the direct-write fallback), not fail.
+    {
+        std::string longName(240, 'p');
+        longName += ".sav"; // 244 chars: valid path, no room for temp suffix
+        const std::string data = "LONG-PATH-SAVE";
+        CHECK(Save((char *)longName.c_str(), (void *)data.data(), (U32)data.size()) == 1);
+        CHECK(ReadRaw(longName.c_str()) == data);
+        std::remove(longName.c_str());
+    }
+
+#ifndef _WIN32
+    // ── Test 13: failed Save() leaves an existing destination intact ────────
+    // The central caller-visible guarantee: when the new save cannot be
+    // written (read-only directory), the previous save file survives.
+    {
+        CHECK(system("rm -rf ro_save_dir && mkdir ro_save_dir") == 0);
+        const std::string oldContent = "PRECIOUS-OLD-SAVE";
+        WriteRaw("ro_save_dir/slot.lba", oldContent);
+        CHECK(system("chmod 0555 ro_save_dir") == 0);
+
+        const std::string data = "NEW-SAVE-THAT-CANNOT-LAND";
+        U32 ok = Save((char *)"ro_save_dir/slot.lba", (void *)data.data(), (U32)data.size());
+        CHECK(system("chmod 0755 ro_save_dir") == 0);
+
+        if (ok == 0) { // root (some CI containers) can write anyway; only assert when the write failed
+            CHECK(ReadRaw("ro_save_dir/slot.lba") == oldContent);
+        }
+        CHECK(system("rm -rf ro_save_dir") == 0);
+    }
+#endif
 
     CleanUp();
     std::printf("test_atomic_write: all checks passed\n");

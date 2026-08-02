@@ -247,8 +247,10 @@ static void cmd_savebug(int argc, const char *argv[]) {
     PlayerName[MAX_SIZE_PLAYER_NAME] = '\0';
     Console_Close();
     NumVersion = NUM_VERSION | SAVE_COMPRESS;
-    SaveGame(TRUE);
-    Console_Print("Bug save: %s", GamePathname);
+    if (SaveGame(TRUE))
+        Console_Print("Bug save: %s", GamePathname);
+    else
+        Console_Print("Bug save FAILED (write error): %s", GamePathname);
 }
 
 static void cmd_timer(int argc, const char *argv[]) {

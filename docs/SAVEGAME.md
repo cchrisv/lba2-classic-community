@@ -52,6 +52,8 @@ Path resolution: `GetSavePath(outPath, pathMaxSize, saveFilename)` → `<userDir
 
 ## Save pipeline (`SaveGame`)
 
+**Durability and failure semantics.** `Save()` ([LIB386/SYSTEM/LOADSAVE.CPP](../LIB386/SYSTEM/LOADSAVE.CPP)) writes through the atomic-write path (`WriteFileAtomic`: temp + fsync + rename, plus a best-effort parent-directory fsync at commit), so an interrupted save leaves the destination holding its previous complete content, never a truncation. `SaveGame()` returns 1/0; every player-facing "saved" confirmation (menu save, quick-save, bug save, console `savebug`) is gated on it, a failure logs at warning level, and a save renamed to a new slot deletes its old file only after the new file has committed (with a same-path guard for same-name overwrites). Interrupted saves can leave `<name>.LBA.tmp.<pid>.<n>` scratch files; `SaveGame_SweepStaleTemps()` deletes them at startup, and the save-slot scans match names by `.LBA` *suffix* so a stray temp can never appear as a slot. Near the `ADELINE_MAX_PATH` limit (where the temp suffix cannot fit), `Save()` falls back to a direct write rather than rejecting a path the filesystem accepts.
+
 Order in [SOURCES/SAVEGAME.CPP](../SOURCES/SAVEGAME.CPP) (retail path):
 
 1. Build stream at `PtrSave` (from `BufSpeak + 50000` in the non-editor build).

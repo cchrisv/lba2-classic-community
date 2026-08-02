@@ -5,8 +5,11 @@
 #include <SYSTEM/FILES.H>
 #include <SYSTEM/LOGPRINT.H>
 
+#include <SYSTEM/LIMITS.H>
+
 #include <stdlib.h>
 #include <limits.h>
+#include <string.h>
 
 //──────────────────────────────────────────────────────────────────────────
 U32 Load(char *name, void *buffer) {
@@ -55,14 +58,33 @@ S32 LoadSize(char *name, void *buffer, S32 size) {
     return (0);
 }
 //──────────────────────────────────────────────────────────────────────────
+/* Interruption-safe whole-file write: temp + fsync + atomic rename
+   (WriteFileAtomic), so a kill mid-save never leaves the destination
+   truncated -- it holds either the old complete content or the new complete
+   content. Near the path-length limit the temp suffix ".tmp.<pid>.<n>" cannot
+   fit the atomic writer's path buffer; fall back to a direct write there
+   rather than failing a path the filesystem itself accepts. Returns 1 on a
+   fully-written save, 0 on failure (atomic path: destination untouched). */
 U32 Save(char *name, void *buffer, U32 size) {
-    // Crash-safe: write to a temp file, fsync, then atomically rename over the
-    // destination (WriteFileAtomic). A kill or power loss mid-save can no
-    // longer truncate the previous save -- the destination either keeps its
-    // old complete content or holds the new complete content, never a partial.
-    // The config writer already worked this way (DEFFILE.CPP); game saves and
-    // screenshots went through a direct OpenWrite and could be lost. Same
-    // 1/0 return contract as before.
+    /* Headroom for ".tmp." + pid + "." + counter appended by the atomic writer. */
+    enum { SAVE_ATOMIC_SUFFIX_HEADROOM = 24 };
+
+    if (strlen(name) + SAVE_ATOMIC_SUFFIX_HEADROOM >= ADELINE_MAX_PATH) {
+        S32 handle;
+        U32 written = 0;
+
+        handle = OpenWrite(name);
+        if (handle) {
+            written = Write(handle, buffer, size);
+            Close(handle);
+        }
+        if (written != size) {
+            LogPrintf("Warning: Unable to save game to file '%s'\n", name);
+            return 0;
+        }
+        return 1;
+    }
+
     if (!WriteFileAtomic(name, buffer, size)) {
         LogPrintf("Warning: Unable to save game to file '%s'\n", name);
         return 0;

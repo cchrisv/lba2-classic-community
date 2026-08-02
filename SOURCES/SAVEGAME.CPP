@@ -20,9 +20,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <SYSTEM/FILES.H>
 #include <SYSTEM/LOADSAVE.H>
 #include <SYSTEM/LOG.H>
 #include <SYSTEM/LZ.H>
+#include <SYSTEM/STRING.H>
+
+#include <dirent.h>
 #include "SAVEGAME_LOAD_BOUNDS.H"
 
 #include <OBJECT/AFF_OBJ.H>
@@ -389,7 +393,7 @@ void CurrentSaveGame() {
 #endif // EDITLBA2
 
 /*──────────────────────────────────────────────────────────────────────────*/
-void SaveGame(S32 flagmess) {
+S32 SaveGame(S32 flagmess) {
     U8 *sizeptr;
     U8 *memoptr;
     S32 sizefile = 0;
@@ -516,6 +520,35 @@ if (!saved)
     Log_Warn("save: FAILED to write \"%s\" (cube %d) -- previous save kept", GamePathname, (int)NumCube);
 else
     Log_Debug("save: wrote \"%s\" (cube %d)", GamePathname, (int)NumCube);
+
+return (S32)saved;
+}
+
+/* Sweep stale atomic-write temps from the save directory. A kill mid-save
+   leaves "<name>.LBA.tmp.<pid>.<n>" behind; nothing else in the save dir ever
+   matches ".LBA.tmp.". Deleting them here keeps them out of every later
+   directory scan (the save-slot list matches *.LBA names) and reclaims the
+   space. Best-effort: an undeletable file is logged and skipped. */
+void SaveGame_SweepStaleTemps(void) {
+    char pathname[ADELINE_MAX_PATH];
+    DIR *dir;
+    struct dirent *file;
+
+    GetSavePath(pathname, ADELINE_MAX_PATH, NULL);
+    dir = opendir(pathname);
+    if (dir == NULL)
+        return;
+
+    while ((file = readdir(dir)) != NULL) {
+        if (ade_strcasestr(file->d_name, ".LBA.tmp.") != NULL) {
+            GetSavePath(pathname, ADELINE_MAX_PATH, file->d_name);
+            if (Delete(pathname))
+                Log_Debug("save: swept stale temp \"%s\"", pathname);
+            else
+                Log_Warn("save: could not sweep stale temp \"%s\"", pathname);
+        }
+    }
+    closedir(dir);
 }
 
 // Version 4 : LBA II only !! (LoadSize + read limit via SaveLoadFileToScreen)

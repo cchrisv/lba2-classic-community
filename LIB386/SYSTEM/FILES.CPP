@@ -150,10 +150,12 @@ bool IsDirectory(const char *path) {
 
 // --- Atomic (crash-safe) writes ----------------------------------------------
 // A small fixed table maps an in-flight atomic-write handle to its temp path and
-// final destination. The config writer is the only caller and never has more
-// than one write in flight, so a handful of slots is ample. A handle of 0 marks
-// a free slot -- 0 is never a valid write handle in this layer (OpenMode returns
-// 0 on failure, and the engine treats fd 0 as invalid throughout).
+// final destination. Callers are the config writer (DEFFILE.CPP, incremental
+// Open/Write/Commit) and whole-file writes through Save() in LOADSAVE.CPP (game
+// saves, screenshots) -- all synchronous with at most one write in flight each,
+// so a handful of slots is ample. A handle of 0 marks a free slot -- 0 is never
+// a valid write handle in this layer (OpenMode returns 0 on failure, and the
+// engine treats fd 0 as invalid throughout).
 #define ATOMIC_WRITE_SLOTS 4
 
 typedef struct {
@@ -329,6 +331,36 @@ S32 CommitFileAtomic(const char *tempPath, const char *finalPath) {
     if (AtomicRename(tempPath, finalPath) != 0) {
         return 0;
     }
+
+#ifndef _WIN32
+    /* Durability of the rename itself: fsync the containing directory so the
+       new directory entry survives power loss, not just process death. POSIX
+       makes the rename atomic against crashes but only durable once the
+       directory metadata is flushed. Best-effort -- a filesystem that cannot
+       fsync a directory (some network mounts) still gets the atomic-visibility
+       guarantee, so failure here does not fail the commit. (On Windows,
+       MOVEFILE_WRITE_THROUGH in AtomicRename requests the equivalent flush.) */
+    {
+        char dirPath[ADELINE_MAX_PATH];
+        const char *slash = strrchr(finalPath, '/');
+#ifdef _WIN32
+        const char *bslash = strrchr(finalPath, '\\');
+        if (bslash > slash)
+            slash = bslash;
+#endif
+        if (slash != NULL && (size_t)(slash - finalPath) < sizeof(dirPath)) {
+            const size_t dirLen = (slash == finalPath) ? 1 : (size_t)(slash - finalPath);
+            memcpy(dirPath, finalPath, dirLen);
+            dirPath[dirLen] = '\0';
+            const int dirFd = open(dirPath, O_RDONLY);
+            if (dirFd != -1) {
+                (void)fsync(dirFd);
+                (void)close(dirFd);
+            }
+        }
+    }
+#endif
+
     return 1;
 }
 

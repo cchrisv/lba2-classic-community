@@ -1307,17 +1307,24 @@ restartloop:
 #else
                     InitPlasmaMenu();
                     if (ChoosePlayerName(42, FALSE, TRUE)) {
+                        S32 saveok;
+
                         NumVersion = NUM_VERSION | SAVE_COMPRESS;
                         CopyScreen(Screen, Log);
-                        if (FileSize(OldGamePathname))
+                        /* New save commits first; the renamed-away old file is
+                           deleted only on success, and never when it aliases
+                           the freshly-written path (same-name overwrite). */
+                        saveok = SaveGame(TRUE);
+                        if (saveok AND FileSize(OldGamePathname)
+                                AND strcasecmp(OldGamePathname, GamePathname) != 0)
                             Delete(OldGamePathname);
-                        SaveGame(TRUE);
                         // Match the main-menu Save path: resume samples for the
-                        // chime, then show the "Game Saved" confirmation. Without
-                        // it the quick-save writes silently, so a successful save
-                        // looks identical to a failure (menu just closes).
+                        // chime, then show the "Game Saved" confirmation only
+                        // for a committed save -- a failed save must not look
+                        // identical to a successful one.
                         HQ_ResumeSamples();
-                        ShowGameSavedConfirmation();
+                        if (saveok)
+                            ShowGameSavedConfirmation();
                     }
                     ClearPlasmaMenu();
 #endif
@@ -2986,6 +2993,10 @@ int main(int argc, char *argv[]) {
 
         InitDirectories(userFolderPath, resFolderPath, userFolderPath, "",
                         DistribVersion);
+
+        /* A kill mid-save can leave "<name>.LBA.tmp.<pid>.<n>" scratch files
+           in the save directory; sweep them before anything scans it. */
+        SaveGame_SweepStaleTemps();
 
         /* Mount a disc image in the install dir, if one is present, so assets
            that ship only inside the image (FMV, voices, music) resolve through

@@ -27,7 +27,15 @@ extern void AutoSaveGame(void);
 /*--------------------------------------------------------------------------*/
 extern void CurrentSaveGame(void);
 /*--------------------------------------------------------------------------*/
-extern void SaveGame(S32 flagmess);
+/* Returns 1 when the save file was written and committed, 0 on failure (the
+   previous save file, if any, is left intact). Callers gate their player-facing
+   "saved" confirmation on this. */
+extern S32 SaveGame(S32 flagmess);
+
+/* Delete stale atomic-write temp files (*.LBA.tmp.*) left in the save
+   directory by a kill/power loss mid-save. Call once at startup, before any
+   save-list scan. */
+extern void SaveGame_SweepStaleTemps(void);
 /*--------------------------------------------------------------------------*/
 extern void LoadGameNumCube(void);
 /*--------------------------------------------------------------------------*/

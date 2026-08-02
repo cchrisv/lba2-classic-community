@@ -733,6 +733,16 @@ int my_sort_function(const void *a, const void *b) {
 
 /*──────────────────────────────────────────────────────────────────────────*/
 
+/* True when a directory-entry name ends with ".LBA" (case-insensitive). The
+   save-slot scans must match by suffix, not substring: an atomic-write temp
+   left by a kill mid-save is named "<name>.LBA.tmp.<pid>.<n>", which contains
+   ".LBA" but is not a save file, and listing it as one hands garbage to the
+   slot reader. */
+static bool NameEndsWithLba(const char *name) {
+    size_t len = strlen(name);
+    return (len >= 4) && (strcasecmp(name + len - 4, ".LBA") == 0);
+}
+
 S32 PlayerGameList(char **ptrlistname, char *listname, S32 flagnew) {
     struct dirent *file;
     DIR *dir;
@@ -747,7 +757,7 @@ S32 PlayerGameList(char **ptrlistname, char *listname, S32 flagnew) {
     dir = opendir(pathname);
     if (dir != NULL) {
         while ((file = readdir(dir)) != NULL) {
-            if (ade_strcasestr(file->d_name, ".LBA") != NULL) {
+            if (NameEndsWithLba(file->d_name)) {
                 GetSavePath(pathname, ADELINE_MAX_PATH, file->d_name);
 
                 struct stat st;
@@ -818,7 +828,7 @@ S32 BugGameList(char **ptrlistname, char *listname) {
     dir = opendir(pathname);
     if (dir != NULL) {
         while ((file = readdir(dir)) != NULL) {
-            if (ade_strcasestr(file->d_name, ".LBA") != NULL) {
+            if (NameEndsWithLba(file->d_name)) {
                 GetBugPath(pathname, ADELINE_MAX_PATH, file->d_name);
 
                 struct stat st;
@@ -867,7 +877,7 @@ S32 FindBugFile(const char *bugname) {
     dir = opendir(pathname);
     if (dir != NULL) {
         while ((file = readdir(dir)) != NULL) {
-            if (ade_strcasestr(file->d_name, ".LBA") != NULL) {
+            if (NameEndsWithLba(file->d_name)) {
                 GetBugPath(pathname, ADELINE_MAX_PATH, file->d_name);
 
                 struct stat st;
@@ -915,7 +925,7 @@ S32 FindPlayerFile() {
     dir = opendir(pathname);
     if (dir != NULL) {
         while ((file = readdir(dir)) != NULL) {
-            if (ade_strcasestr(file->d_name, ".LBA") != NULL) {
+            if (NameEndsWithLba(file->d_name)) {
                 GetSavePath(pathname, ADELINE_MAX_PATH, file->d_name);
 
                 struct stat st;
@@ -4069,18 +4079,31 @@ S32 MainGameMenu(S32 load) {
                 savenewcube = NewCube;
 
                 if (ChoosePlayerName(42, FALSE, TRUE)) {
+                    S32 saveok;
+
                     NumVersion = NUM_VERSION | SAVE_COMPRESS;
                     CopyScreen(Screen, Log);
-                    if (FileSize(OldGamePathname))
+                    /* Write the new save before touching the old one: a
+                       renamed save deletes its old file only once the new
+                       file is committed, so a failed or interrupted save
+                       still leaves the previous one on disk. Same-path
+                       guard: overwriting a slot under its unchanged name
+                       makes OldGamePathname alias GamePathname, and the
+                       fresh save must not be deleted. */
+                    saveok = SaveGame(TRUE);
+                    if (saveok AND FileSize(OldGamePathname)
+                            AND strcasecmp(OldGamePathname, GamePathname) != 0)
                         Delete(OldGamePathname);
-                    SaveGame(TRUE);
                     HQ_ResumeSamples();
                     UnsetClipWindow();
 
                     // Success feedback: chime + brief overlay, skippable.
                     // See ShowSaveConfirmation. Benefits keyboard, mouse,
                     // and gamepad flows equally — pre-PR, this was silent.
-                    ShowSaveConfirmation(MENU_LABEL_GAME_SAVED);
+                    // Gated on the save actually committing: a failed save
+                    // must not celebrate (the warning is in the log).
+                    if (saveok)
+                        ShowSaveConfirmation(MENU_LABEL_GAME_SAVED);
                 }
 
                 CopyScreen(Screen, Log);
@@ -4154,12 +4177,17 @@ S32 MainGameMenu(S32 load) {
                 savenewcube = NewCube;
 
                 if (ChoosePlayerName(42 | 0x40000000, FALSE, TRUE)) {
+                    S32 saveok;
+
                     NumVersion = NUM_VERSION | SAVE_COMPRESS;
                     CopyScreen(Screen, Log);
-                    SaveGame(TRUE);
+                    saveok = SaveGame(TRUE);
                     NewCube = savenewcube;
                     HQ_ResumeSamples();
-                    ShowSaveConfirmation(MENU_LABEL_BUG_SAVED);
+                    /* Confirmation only for a committed save; a failure is in
+                       the log (warning level). */
+                    if (saveok)
+                        ShowSaveConfirmation(MENU_LABEL_BUG_SAVED);
                 }
 
                 CopyScreen(Screen, Log);
