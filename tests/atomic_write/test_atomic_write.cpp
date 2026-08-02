@@ -18,6 +18,7 @@
 
 #include <SYSTEM/ADELINE_TYPES.H>
 #include <SYSTEM/FILES.H>
+#include <SYSTEM/LOADSAVE.H>
 
 // CHECK survives Release/NDEBUG (unlike <cassert>'s assert): this test does real
 // file I/O and must hard-abort on a failed precondition rather than press on.
@@ -235,6 +236,30 @@ int main() {
             CHECK(ReadRaw(paths[i]).size() == 1);
             std::remove(paths[i]);
         }
+    }
+
+    // ── Test 10: Save() (game saves / screenshots) rides the atomic path ────
+    // LOADSAVE.CPP's Save() historically opened the destination directly, so a
+    // kill mid-save could truncate the previous save file. It now routes
+    // through WriteFileAtomic: same 1/0 contract, crash-safe replace.
+    {
+        // Success: content lands, no scratch remains.
+        const std::string data = "SAVEGAME-PAYLOAD";
+        CHECK(Save((char *)kPath, (void *)data.data(), (U32)data.size()) == 1);
+        CHECK(ReadRaw(kPath) == data);
+        CHECK(CountTempFiles() == 0);
+
+        // Replace: old complete content flips to new complete content.
+        const std::string data2 = "SECOND-SAVE";
+        CHECK(Save((char *)kPath, (void *)data2.data(), (U32)data2.size()) == 1);
+        CHECK(ReadRaw(kPath) == data2);
+        CHECK(CountTempFiles() == 0);
+
+        // Failure (unreachable parent dir): reports 0 -- callers can now tell
+        // the player instead of logging success over a lost save.
+        const char *badPath = "no_such_dir_atomic_save/sub/current.lba";
+        CHECK(Save((char *)badPath, (void *)data.data(), (U32)data.size()) == 0);
+        CHECK(!FileExists(badPath));
     }
 
     CleanUp();

@@ -393,6 +393,7 @@ void SaveGame(S32 flagmess) {
     U8 *sizeptr;
     U8 *memoptr;
     S32 sizefile = 0;
+    U32 saved;
 #ifndef EDITLBA2
     S32 savetimerrefhr;
     //	char string[30] ;
@@ -500,17 +501,21 @@ if (NumVersion & SAVE_COMPRESS) // Version compactee
 }
 
 #ifndef EDITLBA2
-Save(GamePathname, BufSpeak + 50000L, PtrSave - (BufSpeak + 50000L));
+saved = Save(GamePathname, BufSpeak + 50000L, PtrSave - (BufSpeak + 50000L));
 #else
-    Save(GamePathname, (U8 *)Screen, PtrSave - (U8 *)Screen);
+    saved = Save(GamePathname, (U8 *)Screen, PtrSave - (U8 *)Screen);
 #endif
 
-// Save audit trail. Debug level, so it's off by default and surfaces (in
-// adeline.log, the terminal, and the F12 overlay alike) only at `--log-level
-// debug` / `loglevel debug`. Covers every save path: AutoSaveGame
-// (autosave.lba), CurrentSaveGame (current.lba), and the menu's named saves --
-// GamePathname distinguishes which, NumCube which scene.
-Log_Debug("save: wrote \"%s\" (cube %d)", GamePathname, (int)NumCube);
+// Save audit trail. The success line is debug level, so it's off by default
+// and surfaces (in adeline.log, the terminal, and the F12 overlay alike) only
+// at `--log-level debug` / `loglevel debug`. A FAILED save is warning level:
+// always visible, because the player believes they saved. Covers every save
+// path: AutoSaveGame (autosave.lba), CurrentSaveGame (current.lba), and the
+// menu's named saves -- GamePathname distinguishes which, NumCube which scene.
+if (!saved)
+    Log_Warn("save: FAILED to write \"%s\" (cube %d) -- previous save kept", GamePathname, (int)NumCube);
+else
+    Log_Debug("save: wrote \"%s\" (cube %d)", GamePathname, (int)NumCube);
 }
 
 // Version 4 : LBA II only !! (LoadSize + read limit via SaveLoadFileToScreen)

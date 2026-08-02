@@ -56,18 +56,19 @@ S32 LoadSize(char *name, void *buffer, S32 size) {
 }
 //──────────────────────────────────────────────────────────────────────────
 U32 Save(char *name, void *buffer, U32 size) {
-    S32 handle;
-    U32 written = 0;
-
-    handle = OpenWrite(name);
-    if (handle) {
-        written = Write(handle, buffer, size);
-        Close(handle);
-    } else {
+    // Crash-safe: write to a temp file, fsync, then atomically rename over the
+    // destination (WriteFileAtomic). A kill or power loss mid-save can no
+    // longer truncate the previous save -- the destination either keeps its
+    // old complete content or holds the new complete content, never a partial.
+    // The config writer already worked this way (DEFFILE.CPP); game saves and
+    // screenshots went through a direct OpenWrite and could be lost. Same
+    // 1/0 return contract as before.
+    if (!WriteFileAtomic(name, buffer, size)) {
         LogPrintf("Warning: Unable to save game to file '%s'\n", name);
+        return 0;
     }
 
-    return (written == size);
+    return 1;
 }
 
 //──────────────────────────────────────────────────────────────────────────
