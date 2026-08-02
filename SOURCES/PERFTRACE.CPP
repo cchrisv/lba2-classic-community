@@ -88,6 +88,10 @@ void Perftrace_FrameBegin(void) {
         return;
     s_frame_start = perf_now();
     memset(s_phase_acc, 0, sizeof(s_phase_acc));
+    /* Also drop any phase left open by a frame that exited early (the main
+       loop has return/goto paths out of the simulation region), so a stale
+       start can never be charged to this frame. */
+    memset(s_phase_start, 0, sizeof(s_phase_start));
 }
 
 void Perftrace_FrameEnd(void) {
@@ -304,7 +308,7 @@ int Perftrace_Dump(const char *path, int max_samples) {
     dump_section(f, "Interior / iso", 1, max_samples);
     dump_section(f, "Exterior", 2, max_samples);
 
-    fprintf(f, "# audio_underruns=%u (device-service gaps since init; AIL SAMPLE.H)\n\n",
+    fprintf(f, "# audio_underruns=%u (device asked for audio with nothing queued)\n\n",
             (unsigned)GetAudioUnderrunCount());
 
     fprintf(f, "## Per-frame samples (oldest first, microseconds)\n");

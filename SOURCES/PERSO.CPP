@@ -2140,8 +2140,10 @@ restartloop:
                 DoLife(i);
             }
 
-            if (FlagTheEnd != -1)
+            if (FlagTheEnd != -1) {
+                Perftrace_PhaseEnd(PERFTRACE_PHASE_SIM);
                 return FlagTheEnd; // mmm violent
+            }
 
             // si aprés la vie on à toujours 0 point de vie
             // destruction definitive
@@ -2150,6 +2152,7 @@ restartloop:
                     if (ptrobj->WorkFlags & ANIM_END) {
                         if (ListVarGame[FLAG_CLOVER] > 0) {
                             UseOneClover();
+                            Perftrace_PhaseEnd(PERFTRACE_PHASE_SIM);
                             goto startloop;
                         } else // game over
                         {
@@ -2158,6 +2161,7 @@ restartloop:
                             }
 
                             GameOver();
+                            Perftrace_PhaseEnd(PERFTRACE_PHASE_SIM);
                             return 2;
                         }
                     }
@@ -2171,6 +2175,7 @@ restartloop:
             }
 
             if (NewCube != -1) {
+                Perftrace_PhaseEnd(PERFTRACE_PHASE_SIM);
                 goto startloop;
             }
         }

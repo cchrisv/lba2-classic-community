@@ -1077,7 +1077,7 @@ static void cmd_audio(int argc, const char *argv[]) {
         if (strcmp(action, "status") == 0) {
             Console_Print("samplesPaused=%d  Sample_Driver_Enabled=%d",
                           GetSamplesPausedCount(), Sample_Driver_Enabled);
-            Console_Print("audioUnderruns=%u (device-service gaps; see AIL SAMPLE.H)",
+            Console_Print("audioUnderruns=%u (device asked for audio with nothing queued)",
                           (unsigned)GetAudioUnderrunCount());
             Console_Print("Audio backend logging: %s",
                           SfxLogIsEnabled() ? "ON" : "OFF");
@@ -1317,6 +1317,9 @@ static void cmd_perftrace(int argc, const char *argv[]) {
     }
     const char *sub = argv[1];
     if (!strcmp(sub, "start")) {
+        /* A capture's underrun count must describe that capture, so the
+           audio counter resets with it. */
+        ResetAudioUnderrunCount();
         Perftrace_Reset();
         Perftrace_Start();
         Console_Print("perftrace: capture started.");
@@ -1329,6 +1332,7 @@ static void cmd_perftrace(int argc, const char *argv[]) {
         return;
     }
     if (!strcmp(sub, "reset")) {
+        ResetAudioUnderrunCount();
         Perftrace_Reset();
         Console_Print("perftrace: ring buffer cleared.");
         return;

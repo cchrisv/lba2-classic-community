@@ -28,6 +28,7 @@ Per frame (loop iteration in `MainLoop`):
 | Field | Source | Meaning |
 |---|---|---|
 | `frame_us` | `Perftrace_FrameBegin` → `Perftrace_FrameEnd` | Total per-iteration wall time. |
+| `sim_us` | `Perftrace_PhaseBegin/End(SIM)` around the simulation sub-step region | Simulation for the whole frame: with the fixed-timestep throttle on, the frame's N sub-steps accumulate into this one value. |
 | `scene_us` | `Perftrace_PhaseBegin/End(SCENE)` around `AffScene` | Scene render including any presents fired from inside it. |
 | `present_us` | `PresentTimingFn` around `PresentFrame` | All `PresentFrame()` invocations during the frame (palette LUT scan + texture upload + GL submit + vsync wait). |
 | `scene_tag` | `CubeMode` at FrameEnd | `iso` (interior cube), `ext` (exterior), or `?` (pre-load). |
@@ -73,7 +74,7 @@ The dump is plain text with three sections:
   ... same stats filtered to exterior frames ...
 
 ## Per-frame samples (oldest first, microseconds)
-# idx  tag    frame   scene  present
+# idx  tag    frame     sim   scene  present
     0  iso    12969   12904   12425
     1  iso    15268   15188   14696
     ...
@@ -189,13 +190,19 @@ enum entry, and the dump format auto-includes the new column.
 - [CONTROL.md](CONTROL.md) — `--exec` for headless captures.
 - `SOURCES/PERFTRACE.{H,CPP}` — source of truth.
 
-## sim phase and audio underruns
+## Simulation phase and audio underruns
 
 `sim_us` (third phase) accumulates the frame's simulation sub-steps: with the
 fixed-timestep throttle on, a frame's N sub-steps sum into one per-frame value,
-so the column is comparable at any sub-step count. The dump header and
-`perftrace status` also carry `audio_underruns` — device-service starvation
-events counted in the SDL sample backend (callback gap over ~3 mix-chunk
-durations while unpaused; `GetAudioUnderrunCount` in the AIL SAMPLE.H contract,
-also shown by `audio global status`). Together these give the AT-1 gates
-(uncapped p99 service time, zero underruns) first-class columns.
+so the column is comparable at any sub-step count. It appears in the summary
+blocks and the per-frame table alongside `scene` and `present`.
+
+The dump header and `perftrace status` also carry `audio_underruns`: the count
+of times the audio device asked the mixer for data while nothing was queued
+ahead of it — the condition that is actually audible. Callback *timing* is
+deliberately not used, because SDL varies how much it requests per call and a
+device pause (focus loss, menus) legitimately stops callbacks. The counter is
+part of the AIL sample contract (`GetAudioUnderrunCount` /
+`ResetAudioUnderrunCount`; the NULL and MILES backends report zero), is also
+shown by `audio global status`, and resets with `perftrace start` / `perftrace
+reset` so a capture's number describes that capture.
