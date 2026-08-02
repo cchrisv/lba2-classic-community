@@ -155,6 +155,28 @@ The on-screen virtual gamepad uses the following layout:
 The layout is defined in `SOURCES/TOUCH_INPUT.CPP` and can be customised
 by editing the `kButtons[]` table (normalised 0..1 coordinates).
 
+## Scripted runs (harness bridge)
+
+Debuggable builds accept the CLI control-harness flags (see [CONTROL.md](CONTROL.md))
+through launch-intent extras, so scripted routes, perftrace captures, and
+acceptance tests run over plain adb — on the emulator or a device — with no
+keyboard attached:
+
+```bash
+# One line, single-quote tokens (spaces/semicolons inside --exec need no escaping):
+adb shell am start -n org.lbalab.lba2cc/.LBA2Activity \
+    --es lba2cc.argline "'--exec' 'perftrace autodump /sdcard/lba2cc/bench/run.txt; input seq 0:up:600' '--tick' '700'"
+
+# Or exact argv as a string-array extra (commas separate; escape literal commas as \,):
+adb shell am start -n org.lbalab.lba2cc/.LBA2Activity --esa lba2cc.args "--tick,600"
+```
+
+`LBA2Activity` (packaging/android/java/…) overrides SDLActivity's
+`getArguments()`; the engine sees ordinary argv, same as desktop. Results land
+wherever the command wrote them (use `/sdcard/lba2cc/…` so `adb pull` can
+fetch them). **Release (non-debuggable) builds ignore the extras**, so shipping
+APKs cannot have arguments injected by other apps.
+
 ## Limitations
 
 - **Software renderer**: The game uses a software 8-bit→ARGB pipeline.
