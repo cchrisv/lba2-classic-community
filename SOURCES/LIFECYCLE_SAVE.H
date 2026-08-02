@@ -36,6 +36,23 @@ bool LifecycleSave_IsPending(void);
    cinematic, saving enabled). Unsafe and failed attempts stay pending. */
 void LifecycleSave_Tick(void);
 
+/* Commit entry point for the lifecycle event watch (LIB386 WINDOW.CPP).
+ *
+ * Identical to LifecycleSave_Tick except that it additionally requires the
+ * pumping context to be MainLoop's own input pump. Every modal sub-loop
+ * (dialogue, menus, inventory) pumps SDL events too, so a background arriving
+ * inside one would otherwise run the watch -- and the serializer borrows the
+ * shared scratch buffers (BufSpeak, ImageStaging) that the modal is using. The
+ * deferred design's whole point was that the commit happens from a steady main
+ * loop; the watch does not get to bypass that. Declining leaves the request
+ * pending, which is exactly the pre-watch behaviour. */
+void LifecycleSave_CommitFromEvent(void);
+
+/* Bracket MainLoop's own event pump so LifecycleSave_CommitFromEvent can tell
+ * "the main loop is pumping" from "a modal is pumping". */
+void LifecycleSave_BeginMainLoopPump(void);
+void LifecycleSave_EndMainLoopPump(void);
+
 /* Kept for ABI compatibility. A pending lifecycle request is retained until a
    committed save satisfies its generation. */
 void LifecycleSave_Cancel(void);

@@ -115,6 +115,31 @@ static S32 LifecycleSave_CommitCurrent(void) {
 #endif
 }
 
+/* Non-zero only while MainLoop's own event pump is running. A modal sub-loop
+   pumping events leaves this at zero, so a lifecycle event arriving there
+   cannot drive a commit from the watch. Depth-counted rather than boolean: the
+   pump is not formally guaranteed to be un-nested, and a stray decrement must
+   not open the gate. */
+static S32 s_mainLoopPumpDepth = 0;
+
+void LifecycleSave_BeginMainLoopPump(void) {
+    s_mainLoopPumpDepth++;
+}
+
+void LifecycleSave_EndMainLoopPump(void) {
+    if (s_mainLoopPumpDepth > 0)
+        s_mainLoopPumpDepth--;
+}
+
+void LifecycleSave_CommitFromEvent(void) {
+    if (s_mainLoopPumpDepth <= 0) {
+        /* A modal owns the buffers the serializer would borrow. Stay pending. */
+        Log_Debug("lifecycle: autosave deferred (event outside the main-loop pump)");
+        return;
+    }
+    LifecycleSave_Tick();
+}
+
 void LifecycleSave_Tick(void) {
     U32 generation;
     S32 saved;

@@ -974,7 +974,13 @@ restartloop:
 
         LastInput = Input;
 
+        /* Bracket the main loop's own pump: a lifecycle event delivered inside
+           it may commit the Resume slot from the watch, because the buffers the
+           serializer borrows are idle here. The same event arriving in a
+           modal's pump must not (see LifecycleSave_CommitFromEvent). */
+        LifecycleSave_BeginMainLoopPump();
         MyGetInput();
+        LifecycleSave_EndMainLoopPump();
 
         if (Window_QuitRequested()) {
             LifecycleSave_QuitAndTerminate();
@@ -3122,6 +3128,14 @@ int main(int argc, char *argv[]) {
     /* Lifecycle: events only raise a request; MainLoop services it from a
        steady state (see SOURCES/LIFECYCLE_SAVE.CPP). */
     Window_SetLifecycleHooks(LifecycleSave_Request, LifecycleSave_OnLowMemory);
+    /* On Android the backgrounding signal arrives inside SDL_PumpEvents on this
+       same thread, and the next pump parks it until a resume that may never
+       come -- so MainLoop gets no iteration in which to service the request
+       before the process can be killed. LifecycleSave_Tick applies the same
+       steady-state predicate wherever it is called from, and self-guards
+       against re-entry, so handing it to the watch adds a commit opportunity
+       without loosening what counts as safe to write. */
+    Window_SetLifecycleCommitHook(LifecycleSave_CommitFromEvent);
     Window_SetLifecycleQuitHook(LifecycleSave_QuitAndTerminate);
 
     Perftrace_Init();
