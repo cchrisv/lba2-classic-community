@@ -34,11 +34,56 @@ bool windowFullscreenEnabled = false;
    is also the state for tools and tests that link LIB386 alone. */
 static LifecycleHookFn s_lifecycleSaveRequest = NULL;
 static LifecycleHookFn s_lifecycleLowMemory = NULL;
+static LifecycleQuitHookFn s_lifecycleQuitHook = NULL;
+static bool s_quitRequested = false;
+static bool s_quitDispatchStarted = false;
 
 void Window_SetLifecycleHooks(LifecycleHookFn onSaveRequest, LifecycleHookFn onLowMemory) {
     s_lifecycleSaveRequest = onSaveRequest;
     s_lifecycleLowMemory = onLowMemory;
 }
+
+void Window_SetLifecycleQuitHook(LifecycleQuitHookFn onQuit) {
+    s_lifecycleQuitHook = onQuit;
+}
+
+void Window_DispatchQuitRequest(void) {
+    if (!s_quitRequested || s_quitDispatchStarted || s_lifecycleQuitHook == NULL)
+        return;
+
+    /* Mark before invoking the game callback. A failed/unsafe drain must not
+       become an event-pump retry loop, and a test callback that returns must
+       still observe exactly one attempted shutdown. */
+    s_quitDispatchStarted = true;
+    s_lifecycleQuitHook();
+}
+
+bool Window_QuitRequested(void) {
+    return s_quitRequested;
+}
+
+#ifdef LBA2_WINDOW_QUIT_TEST
+void Window_TestResetQuitState(S32 initialized) {
+    windowSystemInitialized = initialized != 0;
+    s_lifecycleSaveRequest = NULL;
+    s_lifecycleLowMemory = NULL;
+    s_lifecycleQuitHook = NULL;
+    s_quitRequested = false;
+    s_quitDispatchStarted = false;
+}
+#endif
+
+#ifdef LBA2_WINDOW_FOCUS_TEST
+void Window_TestResetFocusState(void) {
+    windowSystemInitialized = true;
+    AppActive = false;
+    s_lifecycleSaveRequest = NULL;
+    s_lifecycleLowMemory = NULL;
+    s_lifecycleQuitHook = NULL;
+    s_quitRequested = false;
+    s_quitDispatchStarted = false;
+}
+#endif
 
 static void ApplyGameWindowHideSystemCursor(void) {
     SDL_HideCursor();
@@ -576,7 +621,11 @@ void HandleEventsWindow(const void *event) {
             s_lifecycleLowMemory();
         break;
     case SDL_EVENT_QUIT:
-        exit(0); // TODO: Implement graceful exit
+        /* Request-only SDL callback: the shared event pump observes the flag
+           after this batch and invokes the game-layer bounded drain. */
+        if (s_lifecycleSaveRequest != NULL)
+            s_lifecycleSaveRequest();
+        s_quitRequested = true;
         break;
     default:
         break;

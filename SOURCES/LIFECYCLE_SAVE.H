@@ -23,25 +23,43 @@ extern "C" {
  */
 
 /* Called from the SDL event handler for lifecycle events. Raises a request;
-   never performs I/O. Repeated calls before the save runs coalesce. */
+   never performs I/O. Every call advances a generation, so a request received
+   during a commit remains outstanding for a later main-loop tick. */
 void LifecycleSave_Request(void);
 
 /* True when a request is outstanding. */
 bool LifecycleSave_IsPending(void);
 
 /* Called once per main-loop iteration from a steady state. Performs at most one
-   save per request, and only when the engine is in a state where the context is
-   coherent (in game, scene loaded, not in a cinematic, saving enabled). If it
-   isn't, the request stays pending for a later tick. */
+   save attempt for the current request generation, and only when the engine is
+   in a state where the context is coherent (in game, scene loaded, not in a
+   cinematic, saving enabled). Unsafe and failed attempts stay pending. */
 void LifecycleSave_Tick(void);
 
-/* Drop a pending request without saving (used when the player has just saved
-   anyway, e.g. an explicit save or a clean quit path). */
+/* Kept for ABI compatibility. A pending lifecycle request is retained until a
+   committed save satisfies its generation. */
 void LifecycleSave_Cancel(void);
+
+/* Main-loop quit drain: make one bounded safe attempt, then report whether the
+   request was satisfied. It never clears a failed or unsafe request. */
+S32 LifecycleSave_DrainForQuit(void);
 
 /* Memory-pressure hook: shed caches rather than allocate. Separate from the
    save request because LOW_MEMORY means "use less", not "write more". */
 void LifecycleSave_OnLowMemory(void);
+
+#ifdef LBA2_LIFECYCLE_TEST
+typedef S32 (*LifecycleSaveTestSafeFn)(void);
+typedef S32 (*LifecycleSaveTestCommitFn)(void);
+typedef S32 (*LifecycleSaveTestBusyFn)(void);
+
+void LifecycleSave_TestSetHooks(LifecycleSaveTestSafeFn safeFn,
+                                LifecycleSaveTestCommitFn commitFn,
+                                LifecycleSaveTestBusyFn busyFn);
+void LifecycleSave_TestReset(void);
+U32 LifecycleSave_TestRequestedGeneration(void);
+U32 LifecycleSave_TestCommittedGeneration(void);
+#endif
 
 #ifdef __cplusplus
 }

@@ -79,18 +79,24 @@ void Window_SetFrameLimit(int fps);
 typedef void (*LifecycleHookFn)(void);
 void Window_SetLifecycleHooks(LifecycleHookFn onSaveRequest, LifecycleHookFn onLowMemory);
 
-#ifdef LBA2_FRAME_LIMIT_TEST
-/* Focused-test seam for the real Window present policy. The production target
-   has no synthetic clock, wait, or bypass-present path. */
-typedef U64 (*WindowFrameLimitTestNowFn)(void);
-typedef void (*WindowFrameLimitTestWaitFn)(U64 waitNs);
-void Window_TestResetFrameLimitState(void);
-void Window_TestSetFrameLimitHooks(WindowFrameLimitTestNowFn nowFn,
-                                   WindowFrameLimitTestWaitFn waitFn);
-void Window_TestPresentFrame(S32 paced);
-U64 Window_TestFrameLimitPeriodNs(void);
-U64 Window_TestFrameLimitDeadlineNs(void);
-U32 Window_TestFrameLimitPresentCount(void);
+/* SDL_EVENT_QUIT only records a request in the event handler. The common
+   post-dispatch event-loop observation point invokes this optional game-layer
+   hook once, on the main thread, so menus and modal loops reach the same
+   bounded drain and normal termination path as gameplay. */
+typedef void (*LifecycleQuitHookFn)(void);
+void Window_SetLifecycleQuitHook(LifecycleQuitHookFn onQuit);
+
+/* Called by the shared event pump after it has dispatched every SDL event in
+   the current batch. It never runs from HandleEventsWindow's SDL callback. */
+void Window_DispatchQuitRequest(void);
+
+/* Set by the SDL quit event after the lifecycle request hook has run. */
+bool Window_QuitRequested(void);
+
+#ifdef LBA2_WINDOW_QUIT_TEST
+/* Focused-test seam: enables only the real SDL quit dispatch without creating
+   a video window. Production builds do not compile this API. */
+void Window_TestResetQuitState(S32 initialized);
 #endif
 
 void SetWindowRelativeMouse(bool enable);
@@ -109,6 +115,26 @@ void HandleEventsWindow(const void *event);
 typedef void (*AppFocusAudioFn)(void);
 void SetAppFocusAudioHooks(AppFocusAudioFn onFocusLost, AppFocusAudioFn onFocusGained);
 void AppFocusAudio_OnChange(bool gainedFocus);
+
+#ifdef LBA2_FRAME_LIMIT_TEST
+/* Focused-test seam for the real Window present policy. The production target
+   has no synthetic clock, wait, or bypass-present path. */
+typedef U64 (*WindowFrameLimitTestNowFn)(void);
+typedef void (*WindowFrameLimitTestWaitFn)(U64 waitNs);
+void Window_TestResetFrameLimitState(void);
+void Window_TestSetFrameLimitHooks(WindowFrameLimitTestNowFn nowFn,
+                                   WindowFrameLimitTestWaitFn waitFn);
+void Window_TestPresentFrame(S32 paced);
+U64 Window_TestFrameLimitPeriodNs(void);
+U64 Window_TestFrameLimitDeadlineNs(void);
+U32 Window_TestFrameLimitPresentCount(void);
+#endif
+
+#ifdef LBA2_WINDOW_FOCUS_TEST
+/* Focused-test seam for dispatching real SDL focus events through
+   HandleEventsWindow without initializing SDL video or creating a window. */
+void Window_TestResetFocusState(void);
+#endif
 
 // =============================================================================
 #ifdef __cplusplus

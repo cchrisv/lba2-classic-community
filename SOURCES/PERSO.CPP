@@ -62,6 +62,14 @@ extern S32 PersoFlashTimer; // pour quand le perso eh ben y meurt !!!
 
 S32 EscTimer;
 
+/* Registered with the common post-dispatch window observer. The SDL callback
+   has already raised the lifecycle request; this is the single main-thread
+   bounded drain followed by the pre-existing normal clean exit. */
+static void LifecycleSave_QuitAndTerminate(void) {
+    (void)LifecycleSave_DrainForQuit();
+    TheEnd(PROGRAM_OK, "");
+}
+
 /* FollowCamera refreshes terrain with AFF_ALL_FLIP every movement frame.
  * AFF_ALL_FLIP runs the full AffScene preamble (MemoClipWindow / UnsetClipWindow
  * / ClearImpactRain) before the render, preventing black edges from active clip
@@ -835,6 +843,11 @@ restartloop:
 
         Perftrace_FrameBegin();
 
+        if (Window_QuitRequested()) {
+            LifecycleSave_QuitAndTerminate();
+            return 0;
+        }
+
         /* Service a deferred lifecycle autosave request from the top of a
            steady iteration: buffers are settled here, before this frame's
            simulation and render. A no-op unless a request is pending and the
@@ -962,6 +975,11 @@ restartloop:
         LastInput = Input;
 
         MyGetInput();
+
+        if (Window_QuitRequested()) {
+            LifecycleSave_QuitAndTerminate();
+            return 0;
+        }
 
         // Harness input timeline (docs/INPUT_SIM_PLAN.md): OR the currently-held injected bits into
         // this frame's Input so the harness drives the hero without a keyboard. A `seq` hold is
@@ -3104,6 +3122,7 @@ int main(int argc, char *argv[]) {
     /* Lifecycle: events only raise a request; MainLoop services it from a
        steady state (see SOURCES/LIFECYCLE_SAVE.CPP). */
     Window_SetLifecycleHooks(LifecycleSave_Request, LifecycleSave_OnLowMemory);
+    Window_SetLifecycleQuitHook(LifecycleSave_QuitAndTerminate);
 
     Perftrace_Init();
     SetPresentTimingCallbacks(Perftrace_PresentBegin, Perftrace_PresentEnd);

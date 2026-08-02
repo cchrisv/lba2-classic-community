@@ -1,57 +1,81 @@
-/* Host-only regression test for the focus-audio pause guard
- * (LIB386/SYSTEM/FOCUS_AUDIO.CPP).
- *
- * Audio is paused while the game window is not focused, mirroring the original
- * Adeline `PauseMiles`/`ResumeMiles` + `milespaused` guard (WIN.CPP). The
- * invariant under test: exactly one pause per focus-loss edge and one resume per
- * focus-gain edge, with repeated edges of the same kind ignored, so the
- * ref-counted sample pause and the music pause never go out of balance.
- *
- * FOCUS_AUDIO.CPP is deliberately SDL-free so this links without the window /
- * SDL plumbing. See docs/AUDIO.md "Audio pauses when the window loses focus".
- */
+// Host regression test for real SDL focus events through HandleEventsWindow.
+// It constructs SDL_Event values directly: no SDL initialization, display, or
+// visible window is needed. The callbacks stand in for the paired audio hooks.
 
 #include <SYSTEM/WINDOW.H>
 
-#include <cassert>
-#include <cstddef> // NULL
+#include <SDL3/SDL.h>
 #include <cstdio>
+#include <cstdlib>
 
-static int pauses = 0;
-static int resumes = 0;
-static void onPause(void) { pauses++; }
-static void onResume(void) { resumes++; }
+#define CHECK(cond)                                                     \
+    do {                                                                \
+        if (!(cond)) {                                                  \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, \
+                         __LINE__, #cond);                              \
+            std::abort();                                               \
+        }                                                               \
+    } while (0)
+
+static int s_pauses = 0;
+static int s_resumes = 0;
+static int s_lifecycleSaves = 0;
+static int s_lifecycleQuits = 0;
+
+static void OnPause(void) { s_pauses++; }
+static void OnResume(void) { s_resumes++; }
+static void OnLifecycleSave(void) { s_lifecycleSaves++; }
+static void OnLifecycleQuit(void) { s_lifecycleQuits++; }
+
+static void SendFocusEvent(Uint32 type) {
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = type;
+    HandleEventsWindow(&event);
+}
 
 int main() {
-    SetAppFocusAudioHooks(onPause, onResume);
+    Window_TestResetFocusState();
+    Window_SetLifecycleHooks(OnLifecycleSave, NULL);
+    Window_SetLifecycleQuitHook(OnLifecycleQuit);
 
-    // Focus lost -> pause exactly once.
-    AppFocusAudio_OnChange(false);
-    assert(pauses == 1 && resumes == 0);
-
-    // Repeated focus-lost (no intervening gain) must NOT pause again.
-    AppFocusAudio_OnChange(false);
-    assert(pauses == 1 && resumes == 0);
-
-    // Focus gained -> resume exactly once.
-    AppFocusAudio_OnChange(true);
-    assert(pauses == 1 && resumes == 1);
-
-    // Repeated focus-gain must NOT resume again.
-    AppFocusAudio_OnChange(true);
-    assert(pauses == 1 && resumes == 1);
-
-    // A second full cycle balances again.
-    AppFocusAudio_OnChange(false);
-    AppFocusAudio_OnChange(true);
-    assert(pauses == 2 && resumes == 2);
-
-    // NULL hooks must be safe (guard still advances).
+    // An unregistered or incomplete pair is safe and cannot make a later
+    // registration resume audio that it did not pause.
     SetAppFocusAudioHooks(NULL, NULL);
-    AppFocusAudio_OnChange(false);
-    AppFocusAudio_OnChange(true);
-    assert(pauses == 2 && resumes == 2);
+    SendFocusEvent(SDL_EVENT_WINDOW_FOCUS_LOST);
+    SetAppFocusAudioHooks(OnPause, OnResume);
+    SendFocusEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    CHECK(s_pauses == 0 && s_resumes == 0);
 
-    std::printf("test_focus_audio: ok\n");
+    SetAppFocusAudioHooks(OnPause, NULL);
+    SendFocusEvent(SDL_EVENT_WINDOW_FOCUS_LOST);
+    SetAppFocusAudioHooks(OnPause, OnResume);
+    SendFocusEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    CHECK(s_pauses == 0 && s_resumes == 0);
+
+    // The actual Window focus seam yields one pause on loss, ignores a
+    // repeated loss, yields one matching resume on gain, then ignores a
+    // repeated gain. A second cycle is balanced independently.
+    SendFocusEvent(SDL_EVENT_WINDOW_FOCUS_LOST);
+    CHECK(AppActive == false);
+    CHECK(s_pauses == 1 && s_resumes == 0);
+    SendFocusEvent(SDL_EVENT_WINDOW_FOCUS_LOST);
+    CHECK(s_pauses == 1 && s_resumes == 0);
+    SendFocusEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    CHECK(AppActive == true);
+    CHECK(s_pauses == 1 && s_resumes == 1);
+    SendFocusEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    CHECK(s_pauses == 1 && s_resumes == 1);
+    SendFocusEvent(SDL_EVENT_WINDOW_FOCUS_LOST);
+    SendFocusEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    CHECK(s_pauses == 2 && s_resumes == 2);
+
+    // Focus is main-thread event-edge policy only. It neither requests a
+    // lifecycle save nor starts the common quit drain.
+    CHECK(s_lifecycleSaves == 0);
+    CHECK(s_lifecycleQuits == 0);
+    CHECK(Window_QuitRequested() == false);
+
+    std::printf("test_focus_audio: all checks passed\n");
     return 0;
 }
