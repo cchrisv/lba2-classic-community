@@ -9,6 +9,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 
 //══════════════════════════════════════════════════════════════════════════
 static char DefString[256];
@@ -27,7 +28,65 @@ static char FileName[ADELINE_MAX_PATH];
 // DefFileBufferEndBatch. See the API comment in DEFFILE.H.
 static S32 BatchActive = FALSE;
 static S32 BatchDirty = FALSE; // a write happened, so the temp exists to commit
+static S32 BatchFailed = FALSE;
+static S32 BatchTempCreated = FALSE;
 static char BatchFinalPath[ADELINE_MAX_PATH];
+
+#ifdef LBA2_DEFFILE_TEST
+static DefFileTestHooks s_defFileTestHooks = {};
+
+void DefFile_SetTestHooks(const DefFileTestHooks *hooks) {
+    if (hooks)
+        s_defFileTestHooks = *hooks;
+    else
+        memset(&s_defFileTestHooks, 0, sizeof(s_defFileTestHooks));
+}
+#endif
+
+static S32 DefFileWriteAll(S32 handle, const void *buffer, U32 size) {
+    const U8 *ptr = (const U8 *)buffer;
+    U32 offset = 0;
+
+    while (offset < size) {
+        S32 wrote;
+#ifdef LBA2_DEFFILE_TEST
+        if (s_defFileTestHooks.writeFn)
+            wrote = s_defFileTestHooks.writeFn(handle, ptr + offset, size - offset);
+        else
+#endif
+            wrote = Write(handle, ptr + offset, size - offset);
+
+        if (wrote > 0 && (U32)wrote <= size - offset) {
+            offset += (U32)wrote;
+            continue;
+        }
+        if (wrote < 0 && errno == EINTR)
+            continue;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static S32 DefFileClose(S32 handle) {
+#ifdef LBA2_DEFFILE_TEST
+    if (s_defFileTestHooks.closeFn)
+        return s_defFileTestHooks.closeFn(handle);
+#endif
+    return Close(handle) == 0;
+}
+
+static S32 DefFileCommit(const char *tempPath, const char *finalPath) {
+#ifdef LBA2_DEFFILE_TEST
+    if (s_defFileTestHooks.commitFn)
+        return s_defFileTestHooks.commitFn(tempPath, finalPath);
+#endif
+    return CommitFileAtomic(tempPath, finalPath);
+}
+
+static void DefFileMarkBatchFailed(void) {
+    if (BatchActive)
+        BatchFailed = TRUE;
+}
 
 //══════════════════════════════════════════════════════════════════════════
 static inline S32 ReadBufferString(const char *identificateur) {
@@ -276,7 +335,8 @@ S32 DefFileBufferWriteString(const char *ident, const char *string) {
     S32 handle;
     char *result;
 
-    if (!OrgPtrDef) {
+    if (!OrgPtrDef || ident == NULL || string == NULL || (BatchActive && BatchFailed)) {
+        Log_Warn("DefFileBufferWriteString: invalid or failed config batch state.");
         return FALSE;
     }
 
@@ -293,12 +353,17 @@ S32 DefFileBufferWriteString(const char *ident, const char *string) {
     // at DefFileBufferEndBatch instead of once per key.
     handle = BatchActive ? OpenWrite(FileName) : OpenWriteAtomic(FileName);
     if (!handle) {
+        Log_Warn("DefFileBufferWriteString: could not open config write target.");
+        DefFileMarkBatchFailed();
         return FALSE;
     }
+    if (BatchActive)
+        BatchTempCreated = TRUE;
 
     if (result) // ident found
     {
-        Write(handle, OrgPtrDef, PtrEndIdent - OrgPtrDef);
+        if (!DefFileWriteAll(handle, OrgPtrDef, PtrEndIdent - OrgPtrDef))
+            goto write_failed;
 
         while ((U8)*PtrEndIdent >= 32)
             PtrEndIdent++; // skip until EOL
@@ -313,25 +378,34 @@ S32 DefFileBufferWriteString(const char *ident, const char *string) {
     {
         if (OrgPtrDef) // file exist
         {
-            Write(handle, OrgPtrDef, EndPtrDef - OrgPtrDef);
+            if (!DefFileWriteAll(handle, OrgPtrDef, EndPtrDef - OrgPtrDef))
+                goto write_failed;
         }
-        Write(handle, crlf, 2);
-        Write(handle, ident, strlen(ident));
-        Write(handle, ":", 1);
+        if (!DefFileWriteAll(handle, crlf, 2)
+            || !DefFileWriteAll(handle, ident, strlen(ident))
+            || !DefFileWriteAll(handle, ":", 1)) {
+            goto write_failed;
+        }
     }
 
     // write new value
-    Write(handle, " ", 1);
-    Write(handle, string, strlen(string));
-    Write(handle, crlf, 2);
+    if (!DefFileWriteAll(handle, " ", 1)
+        || !DefFileWriteAll(handle, string, strlen(string))
+        || !DefFileWriteAll(handle, crlf, 2)) {
+        goto write_failed;
+    }
 
     if (result) {
         // end of file
-        Write(handle, PtrEndIdent, EndPtrDef - PtrEndIdent);
+        if (!DefFileWriteAll(handle, PtrEndIdent, EndPtrDef - PtrEndIdent))
+            goto write_failed;
     }
 
     if (BatchActive) {
-        Close(handle);
+        if (!DefFileClose(handle)) {
+            DefFileMarkBatchFailed();
+            return FALSE;
+        }
         BatchDirty = TRUE; // the working temp now holds content to commit
     } else if (!CommitWriteAtomic(handle)) {
         // Commit failed: the temp was cleaned up and FileName is untouched, so
@@ -342,6 +416,16 @@ S32 DefFileBufferWriteString(const char *ident, const char *string) {
     DefFileBufferInit(FileName, (void *)OrgPtrDef, BufferSize);
 
     return TRUE;
+
+write_failed:
+    Log_Warn("DefFileBufferWriteString: config splice write failed.");
+    if (BatchActive) {
+        DefFileClose(handle);
+        DefFileMarkBatchFailed();
+    } else {
+        AbortWriteAtomic(handle);
+    }
+    return FALSE;
 }
 
 //══════════════════════════════════════════════════════════════════════════
@@ -362,7 +446,14 @@ S32 DefFileBufferBeginBatch(void) {
 
     BatchActive = TRUE;
     BatchDirty = FALSE;
+    BatchFailed = FALSE;
+    BatchTempCreated = FALSE;
     return TRUE;
+}
+
+//══════════════════════════════════════════════════════════════════════════
+void DefFileBufferFailBatch(void) {
+    DefFileMarkBatchFailed();
 }
 
 //══════════════════════════════════════════════════════════════════════════
@@ -378,12 +469,22 @@ S32 DefFileBufferEndBatch(void) {
     strcpy(tempPath, FileName);       // FileName currently == the working temp
     strcpy(FileName, BatchFinalPath); // restore the real destination
 
-    if (BatchDirty) {
-        ok = CommitFileAtomic(tempPath, FileName);
+    if (BatchFailed) {
+        ok = FALSE;
+    } else if (BatchDirty) {
+        ok = DefFileCommit(tempPath, FileName);
         if (!ok) {
             Delete(tempPath); // commit failed: drop the temp, keep the old cfg
         }
     }
+
+    if (!ok && BatchTempCreated) {
+        Delete(tempPath);
+    }
+
+    BatchDirty = FALSE;
+    BatchFailed = FALSE;
+    BatchTempCreated = FALSE;
 
     // Re-sync the buffer to the committed file so later reads/writes stay
     // consistent with what is on disk.

@@ -46,7 +46,7 @@ extern void TheEndInfo(void);
 /*--------------------------------------------------------------------------*/
 extern void Message(const char *mess, S32 flag);
 /*--------------------------------------------------------------------------*/
-extern void WriteConfigFile(void);
+extern S32 WriteConfigFile(void);
 /*--------------------------------------------------------------------------*/
 
 #endif // PERSO_H

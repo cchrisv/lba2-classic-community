@@ -54,6 +54,29 @@ S32 DefFileBufferWriteString(const char *ident, const char *string);
 S32 DefFileBufferBeginBatch(void);
 S32 DefFileBufferEndBatch(void);
 
+// Mark the active batch unsuccessful without publishing its working temp.
+// Composite config writers use this when a sub-writer fails before reaching a
+// DefFileBufferWrite* call of its own. It is intentionally a narrow latch:
+// EndBatch still owns cleanup and returns the final result to its caller.
+void DefFileBufferFailBatch(void);
+
+#ifdef LBA2_DEFFILE_TEST
+/* Host-test fault seam for the config batch. Production writes use the file
+   layer directly; tests can prove a failed splice, close, or commit leaves the
+   live destination untouched. */
+typedef S32 (*DefFileTestWriteFn)(S32 handle, const void *buffer, U32 size);
+typedef S32 (*DefFileTestCloseFn)(S32 handle);
+typedef S32 (*DefFileTestCommitFn)(const char *tempPath, const char *finalPath);
+
+typedef struct {
+    DefFileTestWriteFn writeFn;
+    DefFileTestCloseFn closeFn;
+    DefFileTestCommitFn commitFn;
+} DefFileTestHooks;
+
+void DefFile_SetTestHooks(const DefFileTestHooks *hooks);
+#endif
+
 //****************************************************************************
 #ifdef __cplusplus
 }

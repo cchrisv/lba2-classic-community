@@ -2535,17 +2535,27 @@ void ReadConfigFile(void) {
 }
 
 /*──────────────────────────────────────────────────────────────────────────*/
-void WriteConfigFile(void) {
-    DefFileBufferInit(PathConfigFile, ScreenAux, (640 * 480 + RECOVER_AREA));
+S32 WriteConfigFile(void) {
+    if (!DefFileBufferInit(PathConfigFile, ScreenAux, (640 * 480 + RECOVER_AREA))) {
+        Log_Warn("Configuration save failed before a transaction could begin.");
+        return FALSE;
+    }
 
-    // Batch the whole save into one fsync + atomic rename. Without this, each of
-    // the ~30 writes below would fsync + rename on its own, which is noticeably
-    // slow on a settings change. If a batch can't start, the writes fall back to
-    // the per-call atomic path and still persist correctly.
-    S32 batched = DefFileBufferBeginBatch();
+    /* One config transaction has one commit point. Falling back to individual
+       writes would publish a partial settings generation after a later failure. */
+    if (!DefFileBufferBeginBatch()) {
+        Log_Warn("Configuration save transaction could not begin.");
+        return FALSE;
+    }
 
     WriteInputConfig();    // Sauve Config Clavier dans LBA2.CFG
-    WriteGamepadConfig();  // Sauve Config Gamepad dans LBA2.CFG
+    if (!WriteGamepadConfig()) {
+        /* WriteGamepadConfig can fail before it reaches a DefFileBufferWrite*
+           call (for example when its established config-file precondition is
+           absent). Latch that result so EndBatch cannot publish a partial
+           generation and WriteConfigFile returns the truthful failure. */
+        DefFileBufferFailBatch();
+    }
     WriteVolumeSettings(); // Sauve volumes dans LBA2.CFG
 
     DefFileBufferWriteString("Language", GetLanguageName(Language));
@@ -2601,9 +2611,11 @@ void WriteConfigFile(void) {
     DefFileBufferWriteValue("FollowCamManualHoldFrames", FollowCamManualHoldFrames);
     DefFileBufferWriteValue("FollowCamHoldAngle", FollowCamHoldAngle);
 
-    if (batched) {
-        DefFileBufferEndBatch();
+    if (!DefFileBufferEndBatch()) {
+        Log_Warn("Configuration save transaction failed; previous settings were kept.");
+        return FALSE;
     }
+    return TRUE;
 }
 
 /*══════════════════════════════════════════════════════════════════════════*
