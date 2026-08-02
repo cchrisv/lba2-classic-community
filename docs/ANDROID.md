@@ -64,6 +64,38 @@ adb install -r dist/lba2cc-*-android-arm64-v8a.apk
 and the app fails to load. `--cxx-shared-lib` points the bundler at the
 NDK's `libc++_shared.so`; CI passes both explicitly.
 
+### Signing key
+
+By default the bundler signs with the machine-local Android debug keystore,
+generating it if absent. That is fine for throwaway installs, but the key is
+per-machine and unbacked-up — and Android refuses to upgrade an installed app
+with an APK signed by a different key, so switching machines (or losing
+`~/.android/debug.keystore`) forces an uninstall, taking app-private saves with
+it.
+
+For anything you intend to keep installed, sign with a stable key you own:
+
+```bash
+# Once. Keep this file backed up OUTSIDE the repo.
+keytool -genkeypair -v -keystore ~/keys/lba2cc-release.jks -alias lba2cc \
+    -keyalg RSA -keysize 4096 -validity 10000
+
+# Every build. Passwords come from the environment, never the command line,
+# so they stay out of shell history and CI logs.
+export LBA2_KEYSTORE_PASS='...'          # LBA2_KEY_PASS too, if the key
+                                          # password differs from the store's
+bash scripts/packaging/bundle-android.sh ... \
+    --keystore ~/keys/lba2cc-release.jks --keystore-alias lba2cc
+```
+
+Pair a stable key with a monotonically increasing `versionCode` so each build
+installs over the previous one and keeps its data. Verify what a built APK is
+signed with:
+
+```bash
+apksigner verify --print-certs dist/lba2cc-*.apk
+```
+
 ## 16 KB page support
 
 Android 15+ runs 64-bit apps on 16 KB memory pages on some devices. A

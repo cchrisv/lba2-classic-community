@@ -38,6 +38,8 @@ while [[ $# -gt 0 ]]; do
         --cxx-shared-lib) CXX_SHARED_LIB="$2"; shift 2 ;;
         --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
         --debuggable) DEBUGGABLE=1; shift ;;
+        --keystore) KEYSTORE_OVERRIDE="$2"; shift 2 ;;
+        --keystore-alias) KEY_ALIAS_OVERRIDE="$2"; shift 2 ;;
         -h|--help)
             sed -n '/^# Usage:/,/^set -e/p' "$0" | sed 's/^# \?//' | head -n -1
             exit 0
@@ -218,22 +220,55 @@ cd "$REPO_ROOT"
 echo "[bundle-android] aligning..."
 "$ZIPALIGN" -f -P 16 4 "$STAGING/unsigned.apk" "$STAGING/aligned.apk"
 
-# 7. Debug-sign with the auto-generated debug keystore
-KEYSTORE="${HOME}/.android/debug.keystore"
-KEYPASS="android"
-if [[ ! -f "$KEYSTORE" ]]; then
-    echo "[bundle-android] generating debug keystore..."
-    mkdir -p "${HOME}/.android"
-    keytool -genkey -v -keystore "$KEYSTORE" \
-        -alias androiddebugkey -storepass "$KEYPASS" -keypass "$KEYPASS" \
-        -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=Android Debug,O=Android,C=US" 2>&1
+# 7. Sign.
+#
+# Default: the machine-local debug keystore, auto-generated if absent. Fine for
+# throwaway installs, but it is per-machine and unbacked-up: an APK signed with
+# a different key cannot upgrade over an installed one, so the player must
+# uninstall (losing app-private saves) to move forward.
+#
+# --keystore/--keystore-alias select a stable key instead. Keep that keystore
+# backed up somewhere outside the repo; losing it means every future build is
+# an uninstall-first build for anyone who already has the app. Passwords come
+# from the environment (LBA2_KEYSTORE_PASS / LBA2_KEY_PASS, the latter
+# defaulting to the former) so they never land in shell history or CI logs.
+if [[ -n "${KEYSTORE_OVERRIDE:-}" ]]; then
+    KEYSTORE="$KEYSTORE_OVERRIDE"
+    KEY_ALIAS="${KEY_ALIAS_OVERRIDE:-lba2cc}"
+    if [[ ! -f "$KEYSTORE" ]]; then
+        echo "bundle-android: keystore not found: $KEYSTORE" >&2
+        echo "  create one with:" >&2
+        echo "    keytool -genkeypair -v -keystore \"$KEYSTORE\" -alias \"$KEY_ALIAS\" \\" >&2
+        echo "      -keyalg RSA -keysize 4096 -validity 10000" >&2
+        exit 1
+    fi
+    if [[ -z "${LBA2_KEYSTORE_PASS:-}" ]]; then
+        echo "bundle-android: set LBA2_KEYSTORE_PASS for --keystore signing" >&2
+        exit 1
+    fi
+    KEYPASS="$LBA2_KEYSTORE_PASS"
+    KEYPASS_KEY="${LBA2_KEY_PASS:-$LBA2_KEYSTORE_PASS}"
+    echo "[bundle-android] signing with release keystore ($KEYSTORE, alias $KEY_ALIAS)"
+else
+    KEYSTORE="${HOME}/.android/debug.keystore"
+    KEY_ALIAS="androiddebugkey"
+    KEYPASS="android"
+    KEYPASS_KEY="android"
+    if [[ ! -f "$KEYSTORE" ]]; then
+        echo "[bundle-android] generating debug keystore..."
+        mkdir -p "${HOME}/.android"
+        keytool -genkey -v -keystore "$KEYSTORE" \
+            -alias androiddebugkey -storepass "$KEYPASS" -keypass "$KEYPASS" \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US" 2>&1
+    fi
+    echo "[bundle-android] signing with the machine-local debug key"
 fi
 
-echo "[bundle-android] signing..."
 "$APKSIGNER" sign --ks "$KEYSTORE" \
+    --ks-key-alias "$KEY_ALIAS" \
     --ks-pass "pass:${KEYPASS}" \
-    --key-pass "pass:${KEYPASS}" \
+    --key-pass "pass:${KEYPASS_KEY}" \
     --out "$ARTIFACT_APK" "$STAGING/aligned.apk"
 
 # 8. Verify
