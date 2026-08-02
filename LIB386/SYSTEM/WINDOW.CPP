@@ -67,6 +67,13 @@ static void SetLogicalPresentation(U32 resX, U32 resY) {
 static Uint64 frameLimitPeriodNs = 0;
 static Uint64 frameLimitDeadlineNs = 0;
 
+#ifdef LBA2_FRAME_LIMIT_TEST
+static WindowFrameLimitTestNowFn s_frameLimitTestNowFn = NULL;
+static WindowFrameLimitTestWaitFn s_frameLimitTestWaitFn = NULL;
+static bool s_frameLimitTestBypassPresent = false;
+static U32 s_frameLimitTestPresentCount = 0;
+#endif
+
 void Window_SetFrameLimit(int fps) {
     if (fps <= 0) {
         frameLimitPeriodNs = 0;
@@ -77,7 +84,42 @@ void Window_SetFrameLimit(int fps) {
     frameLimitDeadlineNs = 0; // re-anchor on the next paced present
 }
 
+static U64 FrameLimitNowNs(void) {
+#ifdef LBA2_FRAME_LIMIT_TEST
+    if (s_frameLimitTestNowFn != NULL)
+        return s_frameLimitTestNowFn();
+#endif
+    return (U64)SDL_GetTicksNS();
+}
+
+static void FrameLimitWaitNs(U64 waitNs) {
+#ifdef LBA2_FRAME_LIMIT_TEST
+    if (s_frameLimitTestWaitFn != NULL) {
+        s_frameLimitTestWaitFn(waitNs);
+        return;
+    }
+#endif
+    SDL_DelayPrecise((Uint64)waitNs);
+}
+
+static void PacePresentIfNeeded(bool paced) {
+    if (!paced || frameLimitPeriodNs == 0)
+        return;
+
+    const U64 wait = FrameLimit_PlanWait(FrameLimitNowNs(), (U64)frameLimitPeriodNs,
+                                         (U64 *)&frameLimitDeadlineNs);
+    if (wait != 0)
+        FrameLimitWaitNs(wait);
+}
+
 static void PresentCurrentTexture(bool paced) {
+#ifdef LBA2_FRAME_LIMIT_TEST
+    if (s_frameLimitTestBypassPresent) {
+        PacePresentIfNeeded(paced);
+        s_frameLimitTestPresentCount++;
+        return;
+    }
+#endif
     assert(sdlRenderer != NULL);
     assert(sdlTexture != NULL);
 
@@ -85,16 +127,44 @@ static void PresentCurrentTexture(bool paced) {
     SDL_RenderClear(sdlRenderer);
     SDL_RenderTexture(sdlRenderer, sdlTexture, NULL, NULL);
 
-    if (paced && frameLimitPeriodNs != 0) {
-        const U64 wait = FrameLimit_PlanWait((U64)SDL_GetTicksNS(),
-                                             (U64)frameLimitPeriodNs,
-                                             (U64 *)&frameLimitDeadlineNs);
-        if (wait != 0)
-            SDL_DelayPrecise((Uint64)wait);
-    }
+    PacePresentIfNeeded(paced);
 
     SDL_RenderPresent(sdlRenderer);
 }
+
+#ifdef LBA2_FRAME_LIMIT_TEST
+void Window_TestResetFrameLimitState(void) {
+    frameLimitPeriodNs = 0;
+    frameLimitDeadlineNs = 0;
+    s_frameLimitTestNowFn = NULL;
+    s_frameLimitTestWaitFn = NULL;
+    s_frameLimitTestBypassPresent = true;
+    s_frameLimitTestPresentCount = 0;
+    windowSystemInitialized = true;
+}
+
+void Window_TestSetFrameLimitHooks(WindowFrameLimitTestNowFn nowFn,
+                                   WindowFrameLimitTestWaitFn waitFn) {
+    s_frameLimitTestNowFn = nowFn;
+    s_frameLimitTestWaitFn = waitFn;
+}
+
+void Window_TestPresentFrame(S32 paced) {
+    PresentCurrentTexture(paced != 0);
+}
+
+U64 Window_TestFrameLimitPeriodNs(void) {
+    return (U64)frameLimitPeriodNs;
+}
+
+U64 Window_TestFrameLimitDeadlineNs(void) {
+    return (U64)frameLimitDeadlineNs;
+}
+
+U32 Window_TestFrameLimitPresentCount(void) {
+    return s_frameLimitTestPresentCount;
+}
+#endif
 
 // --- Initialization ----------------------------------------------------------
 bool InitWindow(const char *title) {
@@ -470,7 +540,11 @@ void HandleEventsWindow(const void *event) {
         AppFocusAudio_OnChange(false);
         break;
     case SDL_EVENT_WINDOW_RESIZED:
-        if ((sdlRenderer != NULL) && (sdlTexture != NULL)) {
+        if ((sdlRenderer != NULL) && (sdlTexture != NULL)
+#ifdef LBA2_FRAME_LIMIT_TEST
+            || s_frameLimitTestBypassPresent
+#endif
+        ) {
             PresentCurrentTexture(false); /* event repaint: never paced */
         }
         break;

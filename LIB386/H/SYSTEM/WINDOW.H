@@ -73,6 +73,20 @@ void Window_SetVSync(int enabled);
 // presented rate).
 void Window_SetFrameLimit(int fps);
 
+#ifdef LBA2_FRAME_LIMIT_TEST
+/* Focused-test seam for the real Window present policy. The production target
+   has no synthetic clock, wait, or bypass-present path. */
+typedef U64 (*WindowFrameLimitTestNowFn)(void);
+typedef void (*WindowFrameLimitTestWaitFn)(U64 waitNs);
+void Window_TestResetFrameLimitState(void);
+void Window_TestSetFrameLimitHooks(WindowFrameLimitTestNowFn nowFn,
+                                   WindowFrameLimitTestWaitFn waitFn);
+void Window_TestPresentFrame(S32 paced);
+U64 Window_TestFrameLimitPeriodNs(void);
+U64 Window_TestFrameLimitDeadlineNs(void);
+U32 Window_TestFrameLimitPresentCount(void);
+#endif
+
 void SetWindowRelativeMouse(bool enable);
 void ManageWindow();
 void HandleEventsWindow(const void *event);

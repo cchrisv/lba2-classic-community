@@ -1,16 +1,14 @@
-// Host-only test for the frame limiter's pure deadline scheduler
-// (LIB386/SYSTEM/FRAME_LIMIT.CPP). The state machine is exercised with a
-// synthetic clock: no SDL, no real waits. Invariants under test: deadlines
-// advance as a drift-free arithmetic sequence; the wait is returned before
-// the present (so a re-anchor can never produce a back-to-back frame pair);
-// small overruns are absorbed without oscillation; long stalls re-anchor
-// instead of sprinting; disabling resets cleanly.
-
-#include <cstdio>
-#include <cstdlib>
+// Host regression test for the frame limiter's pure deadline scheduler and
+// its real Window present policy. The Window test seam supplies a deterministic
+// clock and records waits; it never initializes SDL video or creates a window.
 
 #include <SYSTEM/ADELINE_TYPES.H>
 #include <SYSTEM/FRAME_LIMIT.H>
+#include <SYSTEM/WINDOW.H>
+
+#include <SDL3/SDL.h>
+#include <cstdio>
+#include <cstdlib>
 
 #define CHECK(cond)                                                     \
     do {                                                                \
@@ -21,14 +19,47 @@
         }                                                               \
     } while (0)
 
+static U64 s_nowNs = 0;
+static U64 s_waits[16];
+static U32 s_waitCount = 0;
+
+static U64 TestNowNs(void) {
+    return s_nowNs;
+}
+
+static void TestWaitNs(U64 waitNs) {
+    CHECK(s_waitCount < sizeof(s_waits) / sizeof(s_waits[0]));
+    s_waits[s_waitCount++] = waitNs;
+}
+
+static void ResetWindowPolicy(void) {
+    Window_TestResetFrameLimitState();
+    Window_TestSetFrameLimitHooks(TestNowNs, TestWaitNs);
+    s_nowNs = 0;
+    s_waitCount = 0;
+}
+
 int main() {
-    const U64 P = 16666667; // ~60 fps period in ns
+    const U64 P = (U64)SDL_NS_PER_SECOND / 60;
 
     // Off: no wait, deadline reset (so re-enabling re-anchors).
     {
         U64 deadline = 12345;
         CHECK(FrameLimit_PlanWait(1000, 0, &deadline) == 0);
         CHECK(deadline == 0);
+    }
+
+    // Every accepted frame-limit value converts by integer nanoseconds, with
+    // no floating point rounding or wall-clock dependency.
+    {
+        const int fpsValues[] = {15, 30, 60, 120, 240};
+        for (U32 i = 0; i < sizeof(fpsValues) / sizeof(fpsValues[0]); i++) {
+            ResetWindowPolicy();
+            Window_SetFrameLimit(fpsValues[i]);
+            CHECK(Window_TestFrameLimitPeriodNs() ==
+                  (U64)SDL_NS_PER_SECOND / (U64)fpsValues[i]);
+            CHECK(Window_TestFrameLimitDeadlineNs() == 0);
+        }
     }
 
     // Fresh anchor: first paced present goes out immediately; deadline lands
@@ -39,56 +70,107 @@ int main() {
         CHECK(deadline == 1000 + P);
     }
 
-    // Drift-free pacing: a fast renderer arriving early waits exactly to each
-    // deadline; deadlines form an arithmetic sequence regardless of when the
-    // frames arrive within their slots.
+    // Drift-free pacing: early frames wait to an arithmetic sequence of
+    // deadlines regardless of their rendering cost within a slot.
     {
         U64 deadline = 0;
         U64 now = 1000;
-        CHECK(FrameLimit_PlanWait(now, P, &deadline) == 0); // anchor
+        CHECK(FrameLimit_PlanWait(now, P, &deadline) == 0);
         for (int i = 1; i <= 5; i++) {
-            now += 2000000; // renders take 2 ms; frame is early
+            now += 2000000;
             const U64 expectedDeadline = 1000 + (U64)i * P;
             const U64 wait = FrameLimit_PlanWait(now, P, &deadline);
             CHECK(wait == expectedDeadline - now);
             CHECK(deadline == expectedDeadline + P);
-            now = expectedDeadline; // caller waits; present lands on the deadline
+            now = expectedDeadline;
         }
     }
 
-    // Small overrun (late by less than the re-anchor window): present
-    // immediately, keep the sequence -- the next on-time frame re-syncs.
+    // Small overruns keep the existing sequence; a long stall re-anchors one
+    // period forward, so the next frame still waits rather than bursting.
     {
         U64 deadline = 0;
-        FrameLimit_PlanWait(0, P, &deadline); // anchor; deadline = P
-        const U64 late = P + P / 2;           // half a period late
-        CHECK(FrameLimit_PlanWait(late, P, &deadline) == 0);
-        CHECK(deadline == 2 * P); // sequence preserved, not re-anchored
+        FrameLimit_PlanWait(0, P, &deadline);
+        CHECK(FrameLimit_PlanWait(P + P / 2, P, &deadline) == 0);
+        CHECK(deadline == 2 * P);
+        CHECK(FrameLimit_PlanWait(10 * P, P, &deadline) == 0);
+        CHECK(deadline == 11 * P);
+        CHECK(FrameLimit_PlanWait(10 * P + 1000000, P, &deadline) ==
+              P - 1000000);
+        CHECK(deadline == 12 * P);
     }
 
-    // Long stall: re-anchor one period from now -- no sprint through the
-    // backlog, and the very next frame is still paced (nonzero wait), so a
-    // stall can never emit a back-to-back pair.
+    // Exactly at the re-anchor boundary is still a small overrun.
     {
         U64 deadline = 0;
-        FrameLimit_PlanWait(0, P, &deadline); // anchor; deadline = P
-        const U64 stallEnd = 10 * P;
-        CHECK(FrameLimit_PlanWait(stallEnd, P, &deadline) == 0);
-        CHECK(deadline == stallEnd + P);
-        const U64 next = stallEnd + 1000000; // next frame renders in 1 ms
-        const U64 wait = FrameLimit_PlanWait(next, P, &deadline);
-        CHECK(wait == (stallEnd + P) - next);
-        CHECK(wait > 0);
+        FrameLimit_PlanWait(0, P, &deadline);
+        CHECK(FrameLimit_PlanWait(P + FRAME_LIMIT_REANCHOR_PERIODS * P, P,
+                                  &deadline) == 0);
+        CHECK(deadline == 2 * P);
     }
 
-    // Boundary: late by exactly the re-anchor window is still absorbed (the
-    // re-anchor needs MORE than FRAME_LIMIT_REANCHOR_PERIODS periods).
+    // Exercise the production Window paced-present policy with no real clock
+    // or wait. Changing the cap resets its deadline; disabling it prevents a
+    // wait and keeps the deadline clear.
     {
-        U64 deadline = 0;
-        FrameLimit_PlanWait(0, P, &deadline); // deadline = P
-        const U64 late = P + FRAME_LIMIT_REANCHOR_PERIODS * P;
-        CHECK(FrameLimit_PlanWait(late, P, &deadline) == 0);
-        CHECK(deadline == 2 * P); // absorbed, sequence kept
+        ResetWindowPolicy();
+        s_nowNs = 1000;
+        Window_SetFrameLimit(60);
+        Window_TestPresentFrame(true);
+        CHECK(Window_TestFrameLimitPresentCount() == 1);
+        CHECK(s_waitCount == 0);
+        CHECK(Window_TestFrameLimitDeadlineNs() == 1000 + P);
+
+        s_nowNs = 2000;
+        Window_TestPresentFrame(true);
+        CHECK(s_waitCount == 1);
+        CHECK(s_waits[0] == 1000 + P - 2000);
+        CHECK(Window_TestFrameLimitDeadlineNs() == 1000 + 2 * P);
+
+        Window_SetFrameLimit(30);
+        CHECK(Window_TestFrameLimitDeadlineNs() == 0);
+        s_nowNs = 3000;
+        Window_TestPresentFrame(true);
+        CHECK(s_waitCount == 1);
+        CHECK(Window_TestFrameLimitDeadlineNs() == 3000 +
+              (U64)SDL_NS_PER_SECOND / 30);
+
+        Window_SetFrameLimit(0);
+        CHECK(Window_TestFrameLimitPeriodNs() == 0);
+        CHECK(Window_TestFrameLimitDeadlineNs() == 0);
+        Window_TestPresentFrame(true);
+        CHECK(s_waitCount == 1);
+        CHECK(Window_TestFrameLimitDeadlineNs() == 0);
+    }
+
+    // The resize event reaches the real event-driven repaint path, but that
+    // repaint never consumes a pacing wait or deadline slot.
+    {
+        ResetWindowPolicy();
+        Window_SetFrameLimit(60);
+        s_nowNs = 1000;
+        Window_TestPresentFrame(true);
+        const U64 deadlineBeforeResize = Window_TestFrameLimitDeadlineNs();
+        const U32 presentsBeforeResize = Window_TestFrameLimitPresentCount();
+
+        SDL_Event event;
+        SDL_zero(event);
+        event.type = SDL_EVENT_WINDOW_RESIZED;
+        s_nowNs = 2000;
+        HandleEventsWindow(&event);
+        CHECK(Window_TestFrameLimitPresentCount() == presentsBeforeResize + 1);
+        CHECK(s_waitCount == 0);
+        CHECK(Window_TestFrameLimitDeadlineNs() == deadlineBeforeResize);
+    }
+
+    // The Window API treats non-positive values as disabled. Configuration and
+    // console validation are source-owned by PERSO/CONSOLE; their accepted
+    // 15..240 range is pinned above without mutating persisted configuration.
+    {
+        ResetWindowPolicy();
+        Window_SetFrameLimit(-1);
+        CHECK(Window_TestFrameLimitPeriodNs() == 0);
+        CHECK(Window_TestFrameLimitDeadlineNs() == 0);
     }
 
     std::printf("test_frame_limit: all checks passed\n");
