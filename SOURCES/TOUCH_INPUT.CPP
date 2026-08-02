@@ -204,6 +204,11 @@ static void SetButtonState(S32 idx, S32 pressed) {
     }
 }
 
+/* TV detection is a JNI round-trip (object + method + string work), far too
+   expensive per frame; it cannot change during a run, so it is sampled once in
+   TouchOverlay_Init. */
+static S32 s_isTvDevice = 0;
+
 /* Re-apply virtual key states after UpdateKeyboardState clears TabKeys[0..255].
    Called from the weak hook in KEYBOARD.CPP:UpdateKeyboardState. */
 void ApplyVirtualKeys(void) {
@@ -258,10 +263,6 @@ S32 TouchOverlay_IsActive(void) {
 
    Called once per frame; cheap (a pointer test inside JoystickIsPresent). */
 static S32 s_manualOverride = 0;
-/* TV detection is a JNI round-trip (object + method + string work), far too
-   expensive per frame; it cannot change during a run, so it is sampled once at
-   init. */
-static S32 s_isTvDevice = 0;
 
 void TouchOverlay_NoteManualToggle(void) {
     s_manualOverride = 1;
