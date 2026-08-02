@@ -3,6 +3,7 @@
 
 #include <SYSTEM/ADELINE.H>
 #include <SYSTEM/FILES.H>
+#include <SYSTEM/LOG.H>
 #include <SYSTEM/LOGPRINT.H>
 
 #include <SYSTEM/LIMITS.H>
@@ -64,17 +65,20 @@ S32 LoadSize(char *name, void *buffer, S32 size) {
    content. Returns 1 on a fully-written save, 0 on failure (atomic path:
    destination untouched).
 
-   Path-length exception: the atomic writer appends ".tmp.<pid>.<counter>",
-   worst case 5 + 11 + 1 + 11 = 28 characters, and refuses paths whose temp
-   name would not fit ADELINE_MAX_PATH. A destination that long is still a
-   valid path the filesystem accepts, so rather than refuse to save at all it
-   is written directly -- with a warning, because that write is NOT
-   interruption-safe (a kill mid-write can truncate the destination). */
+   Path-length exception: the atomic writer appends ".tmp.<pid>.<counter>" and
+   refuses paths whose temp name would not fit ADELINE_MAX_PATH. A destination
+   that long is still a valid path the filesystem accepts, so rather than
+   refuse to save at all it is written directly -- with a warning, because that
+   write is NOT interruption-safe (a kill mid-write can truncate the
+   destination). The threshold matches the writer exactly, so no path that
+   could have been written atomically takes this route. */
 U32 Save(char *name, void *buffer, U32 size) {
-    enum { SAVE_ATOMIC_SUFFIX_HEADROOM = 32 }; /* 28 worst case, rounded up */
+    /* ".tmp." (5) + pid (11: "-" + 10 digits) + "." (1) + counter (11) + NUL. */
+    enum { SAVE_ATOMIC_SUFFIX_MAX = 5 + 11 + 1 + 11 };
 
-    if (strlen(name) + SAVE_ATOMIC_SUFFIX_HEADROOM >= ADELINE_MAX_PATH) {
-        LogPrintf("Warning: path too long for a crash-safe save; writing '%s' directly\n", name);
+    if (strlen(name) + SAVE_ATOMIC_SUFFIX_MAX >= ADELINE_MAX_PATH) {
+        Log_Warn("save: path too long for a crash-safe write; writing '%s' directly "
+                 "(a kill mid-write can truncate it)", name);
         S32 handle;
         U32 written = 0;
 

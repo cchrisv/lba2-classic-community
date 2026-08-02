@@ -18,6 +18,7 @@
 
 #include <SYSTEM/ADELINE_TYPES.H>
 #include <SYSTEM/FILES.H>
+#include <SYSTEM/LIMITS.H>
 #include <SYSTEM/LOADSAVE.H>
 
 // CHECK survives Release/NDEBUG (unlike <cassert>'s assert): this test does real
@@ -77,6 +78,22 @@ int CountTempFiles() {
     CHECK(d != NULL);
     struct dirent *e;
     const std::string needle = std::string(kPrefix) + ".tmp.";
+    while ((e = readdir(d)) != NULL) {
+        if (std::strncmp(e->d_name, needle.c_str(), needle.size()) == 0)
+            ++count;
+    }
+    closedir(d);
+    return count;
+}
+
+// Temp-file count for an arbitrary destination (test 12 uses names other than
+// kPath). Same naming rule as CountTempFiles: "<final>.tmp.<pid>.<n>".
+int CountTempFilesFor(const char *finalName) {
+    int count = 0;
+    DIR *d = opendir(".");
+    CHECK(d != NULL);
+    struct dirent *e;
+    const std::string needle = std::string(finalName) + ".tmp.";
     while ((e = readdir(d)) != NULL) {
         if (std::strncmp(e->d_name, needle.c_str(), needle.size()) == 0)
             ++count;
@@ -275,19 +292,33 @@ int main() {
     }
 
 #ifndef _WIN32
-    // ── Test 12: near-limit path falls back to a direct write and succeeds ──
-    // POSIX only: a 244-char relative name plus CTest's working directory can
+    // ── Test 12: the atomic/direct threshold is exact ───────────────────────
+    // POSIX only: long relative names plus CTest's working directory can
     // exceed Windows MAX_PATH, and the host tests run under MSYS2 there.
-    // The atomic writer needs headroom for ".tmp.<pid>.<n>"; a destination
-    // whose length the filesystem accepts but the temp suffix would overflow
-    // must still save (via the direct-write fallback), not fail.
+    //
+    // Save() writes atomically unless the writer's temp name
+    // ("<path>.tmp.<pid>.<counter>", 28 chars worst case) would not fit
+    // ADELINE_MAX_PATH. Both sides of that boundary must save successfully,
+    // and the atomic side must leave no scratch behind. The just-under case
+    // pins the constant: an over-generous headroom would push it into the
+    // direct-write path, which this test would not catch by success alone --
+    // so it also asserts the atomic path's no-temp-left invariant there.
     {
-        std::string longName(240, 'p');
-        longName += ".sav"; // 244 chars: valid path, no room for temp suffix
+        const size_t kSuffixMax = 5 + 11 + 1 + 11; // .tmp. + pid + . + counter
         const std::string data = "LONG-PATH-SAVE";
-        CHECK(Save((char *)longName.c_str(), (void *)data.data(), (U32)data.size()) == 1);
-        CHECK(ReadRaw(longName.c_str()) == data);
-        std::remove(longName.c_str());
+
+        // Longest name that must still be written atomically.
+        std::string atomicName(ADELINE_MAX_PATH - kSuffixMax - 1, 'p');
+        CHECK(Save((char *)atomicName.c_str(), (void *)data.data(), (U32)data.size()) == 1);
+        CHECK(ReadRaw(atomicName.c_str()) == data);
+        CHECK(CountTempFilesFor(atomicName.c_str()) == 0);
+        std::remove(atomicName.c_str());
+
+        // One character longer: direct-write fallback, still a successful save.
+        std::string directName(ADELINE_MAX_PATH - kSuffixMax, 'q');
+        CHECK(Save((char *)directName.c_str(), (void *)data.data(), (U32)data.size()) == 1);
+        CHECK(ReadRaw(directName.c_str()) == data);
+        std::remove(directName.c_str());
     }
 #endif
 
