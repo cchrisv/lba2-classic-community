@@ -54,6 +54,11 @@ extern U8 *PtrLib3DBufferAnim; // P_ANIM.ASM (lib_3D)
 extern S32 InvSelect; // GAMEMENU.C
 
 U8 *PtrSave;
+static S32 s_saveGameInProgress = FALSE;
+
+S32 SaveGame_IsInProgress(void) {
+    return s_saveGameInProgress;
+}
 
 #if defined(DEBUG_TOOLS) || defined(TEST_TOOLS) || defined(EDITLBA2)
 typedef struct {
@@ -350,13 +355,18 @@ void AutoSaveGame() {
 }
 
 /*──────────────────────────────────────────────────────────────────────────*/
-void CurrentSaveGame() {
+S32 CurrentSaveGame() {
     U8 memonumversion = NumVersion;
     char memoplayername[MAX_SIZE_PLAYER_NAME + 1];
     char memogamepathname[ADELINE_MAX_PATH];
+    S32 saved;
 
     if (DemoSlide OR PLAY_THE_END)
-        return;
+        return FALSE;
+    if (SaveGame_IsInProgress()) {
+        Log_Warn("save: rejected reentrant current-save request");
+        return FALSE;
+    }
 
     SaveTimer();
 
@@ -384,13 +394,14 @@ void CurrentSaveGame() {
 
     NumVersion = NUM_VERSION; // Sauvegarde non compactee
 
-    SaveGame(FALSE);
+    saved = SaveGame(FALSE);
 
     NumVersion = memonumversion;
     strcpy(PlayerName, memoplayername);
     strcpy(GamePathname, memogamepathname);
 
     RestoreTimer();
+    return saved;
 }
 #endif // EDITLBA2
 
@@ -400,6 +411,12 @@ S32 SaveGame(S32 flagmess) {
     U8 *memoptr;
     S32 sizefile = 0;
     U32 saved;
+
+    if (s_saveGameInProgress) {
+        Log_Warn("save: rejected reentrant game-state serialization");
+        return FALSE;
+    }
+    s_saveGameInProgress = TRUE;
 #ifndef EDITLBA2
     S32 savetimerrefhr;
     //	char string[30] ;
@@ -523,16 +540,17 @@ if (!saved)
 else
     Log_Debug("save: wrote \"%s\" (cube %d)", GamePathname, (int)NumCube);
 
+s_saveGameInProgress = FALSE;
 return (S32)saved;
 }
 
 /* Sweep stale atomic-write temps from the save directories. A kill mid-save
-   leaves "<name>.LBA.tmp.<pid>.<counter>" behind. Matching is end-anchored via
-   SaveName_IsAtomicTemp: player names may themselves contain ".LBA.tmp.", and
-   such a file still ends in ".LBA" -- it is a save, not scratch, and must
-   survive. Both the save root and the bugs subdirectory are swept, since bug
-   saves write through the same path. Best-effort: an undeletable file is
-   logged and skipped. */
+   leaves a name ending ".LBA.tmp.<pid>.<counter>" behind. Matching is
+   end-anchored via SaveName_IsAtomicTemp: player names may themselves contain
+   ".LBA.tmp.", and such a file still ends in ".LBA" -- it is a save, not
+   scratch, and must survive. Both the save root and the bugs subdirectory are
+   swept, since bug saves write through the same path. Best-effort: an
+   undeletable file is logged and skipped. */
 static void SweepTempsIn(const char *dirPath,
                          void (*pathFor)(char *, U16, const char *)) {
     char pathname[ADELINE_MAX_PATH];

@@ -35,6 +35,7 @@ Path resolution: `GetSavePath(outPath, pathMaxSize, saveFilename)` → `<userDir
 | Menu Save | `SaveGame(TRUE)` | User-initiated |
 | Quick-save (MENUS) | `CurrentSaveGame()` | Saves to `current.lba`; player name set to "CURRENT" |
 | Auto-save | `AutoSaveGame()` | Saves to `autosave.lba` at scene transitions |
+| Lifecycle / quit | `LifecycleSave_Request()` then `LifecycleSave_Tick()` | Request-only event handling; one safe main-thread attempt writes `current.lba` |
 | Bug save | `SaveGame(TRUE)` | **`save/bugs/`** via DEBUG menu (DEBUG_TOOLS), in-game **`G`**, or console **`savebug`** |
 
 **Code:** [SOURCES/SAVEGAME.CPP](../SOURCES/SAVEGAME.CPP) – `SaveGame`, `CurrentSaveGame`, `AutoSaveGame`
@@ -52,18 +53,18 @@ Path resolution: `GetSavePath(outPath, pathMaxSize, saveFilename)` → `<userDir
 
 ## Save pipeline (`SaveGame`)
 
-**Durability and failure semantics.** `Save()` ([LIB386/SYSTEM/LOADSAVE.CPP](../LIB386/SYSTEM/LOADSAVE.CPP)) writes through the atomic-write path (`WriteFileAtomic` → `OpenWriteAtomic`/`CommitWriteAtomic`: temp + fsync + rename, then a best-effort parent-directory fsync so the rename survives power loss), so an interrupted save leaves the destination holding its previous complete content, never a truncation.
+**Durability and failure semantics.** `Save()` ([LIB386/SYSTEM/LOADSAVE.CPP](../LIB386/SYSTEM/LOADSAVE.CPP)) writes through the atomic-write path (`WriteFileAtomic` → `OpenWriteAtomic`/`CommitWriteAtomic`: sibling temp + full-write loop + fsync + close + rename, then a best-effort parent-directory fsync). An interrupted or failed save leaves the destination holding its previous complete content, never a truncation. A destination whose own filename fills the path buffer uses a short, bounded sibling temp leaf; if even that cannot fit, the save fails without touching the destination.
 
-`SaveGame()` returns 1/0; every player-facing "saved" confirmation (menu save, quick-save, bug save, console `savebug`) is gated on it, a failure logs at warning level, and a save renamed to a new slot deletes its old file only after the new file has committed (with a same-path guard for same-name overwrites).
+`SaveGame()` and `CurrentSaveGame()` return 1/0. Saves are serialized: an overlapping or reentrant commit fails rather than sharing state. A failure logs at warning level, and a save renamed to a new slot deletes its old file only after the new file has committed (with a same-path guard for same-name overwrites).
 
-Interrupted saves can leave `<name>.LBA.tmp.<pid>.<counter>` scratch files. Filename classification is centralised in [SOURCES/SAVE_NAMES.CPP](../SOURCES/SAVE_NAMES.CPP) (host-tested in `tests/save_names`) and used by every scan — menu slot lists, console `load`/`listsaves`/`listbugs`, and the sweeper:
+Interrupted saves can leave a scratch filename ending `.LBA.tmp.<pid>.<counter>`. Filename classification is centralised in [SOURCES/SAVE_NAMES.CPP](../SOURCES/SAVE_NAMES.CPP) (host-tested in `tests/save_names`) and used by every scan — menu slot lists, console `load`/`listsaves`/`listbugs`, and the sweeper:
 
 - `SaveName_IsSaveFile` — ends with `.LBA`, so a scratch file is never listed as a slot.
-- `SaveName_IsAtomicTemp` — matches only `<name>.LBA.tmp.<digits>.<digits>` **to the end of the name**. Player names may contain dots (and even `.LBA.tmp.`), so a file such as `notes.LBA.tmp.backup.LBA` is a real save and is never swept.
+- `SaveName_IsAtomicTemp` — matches only `.LBA.tmp.<digits>.<digits>` **at the end of the name**. Player names may contain dots (and even `.LBA.tmp.`), so a file such as `notes.LBA.tmp.backup.LBA` is a real save and is never swept.
 
 `SaveGame_SweepStaleTemps()` runs at startup over both the save root and `save/bugs/`.
 
-**One exception to crash-safety:** a destination whose atomic temp name (`.tmp.<pid>.<counter>`, 28 characters worst case) would not fit `ADELINE_MAX_PATH` cannot be written atomically — with the current 256-byte limit that means names of 228 characters or more. Rather than refuse a path the filesystem accepts, `Save()` writes it directly and logs a warning; such a write is not interruption-safe. The threshold is exact, so nothing that could have been written atomically takes this route.
+Lifecycle events and generic SDL quit only request a Resume-slot save. `LifecycleSave_Tick()` is the sole drain point: it waits for a safe state, preserves failed/deferred requests, and clears only the generation actually committed. A request arriving during a commit remains pending. Quit makes one bounded main-thread drain attempt; if it cannot commit, the pending Resume save is logged as unsatisfied rather than reported as saved.
 
 Order in [SOURCES/SAVEGAME.CPP](../SOURCES/SAVEGAME.CPP) (retail path):
 

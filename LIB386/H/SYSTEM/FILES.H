@@ -50,6 +50,25 @@ void AbortWriteAtomic(S32 handle);
 // commit, with automatic cleanup on any failure). Returns 1 on success.
 S32 WriteFileAtomic(const char *finalPath, const void *buffer, U32 size);
 
+#ifdef LBA2_ATOMIC_WRITE_TEST
+/* Host-test fault seam. Production builds always call the platform functions
+   directly; tests install callbacks only to exercise failure and short-write
+   contracts without relying on filesystem accidents. */
+typedef S32 (*AtomicWriteTestWriteFn)(S32 handle, const void *buffer, U32 size);
+typedef S32 (*AtomicWriteTestFlushFn)(S32 handle);
+typedef S32 (*AtomicWriteTestCloseFn)(S32 handle);
+typedef S32 (*AtomicWriteTestRenameFn)(const char *tempPath, const char *finalPath);
+
+typedef struct {
+    AtomicWriteTestWriteFn writeFn;
+    AtomicWriteTestFlushFn flushFn;
+    AtomicWriteTestCloseFn closeFn;
+    AtomicWriteTestRenameFn renameFn;
+} AtomicWriteTestHooks;
+
+void AtomicWrite_SetTestHooks(const AtomicWriteTestHooks *hooks);
+#endif
+
 // Atomically commit an already-written temp file onto finalPath: flush the temp
 // to disk, then rename it over the destination. The temp must already exist and
 // hold the complete content -- this never creates it. Use when many incremental

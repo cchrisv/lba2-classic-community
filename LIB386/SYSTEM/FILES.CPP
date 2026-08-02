@@ -166,6 +166,17 @@ typedef struct {
 
 static AtomicWriteSlot s_atomicWriteSlots[ATOMIC_WRITE_SLOTS];
 
+#ifdef LBA2_ATOMIC_WRITE_TEST
+static AtomicWriteTestHooks s_atomicWriteTestHooks = {};
+
+void AtomicWrite_SetTestHooks(const AtomicWriteTestHooks *hooks) {
+    if (hooks)
+        s_atomicWriteTestHooks = *hooks;
+    else
+        memset(&s_atomicWriteTestHooks, 0, sizeof(s_atomicWriteTestHooks));
+}
+#endif
+
 // Returns the slot index holding `handle`, or -1 if none. Pass 0 to find a free
 // slot.
 static int AtomicSlotFind(S32 handle) {
@@ -181,6 +192,10 @@ static int AtomicSlotFind(S32 handle) {
 // crash just after the rename could expose a file the directory says is N bytes
 // but whose contents never reached the disk. Returns 0 on success.
 static int AtomicFlush(S32 handle) {
+#ifdef LBA2_ATOMIC_WRITE_TEST
+    if (s_atomicWriteTestHooks.flushFn)
+        return (int)s_atomicWriteTestHooks.flushFn(handle);
+#endif
 #ifdef _WIN32
     return _commit(handle);
 #else
@@ -193,11 +208,31 @@ static int AtomicFlush(S32 handle) {
 // REPLACE_EXISTING (the documented same-volume atomic replace). Returns 0 on
 // success.
 static int AtomicRename(const char *tmp, const char *dst) {
+#ifdef LBA2_ATOMIC_WRITE_TEST
+    if (s_atomicWriteTestHooks.renameFn)
+        return (int)s_atomicWriteTestHooks.renameFn(tmp, dst);
+#endif
 #ifdef _WIN32
     return MoveFileExA(tmp, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : -1;
 #else
     return rename(tmp, dst);
 #endif
+}
+
+static int AtomicClose(S32 handle) {
+#ifdef LBA2_ATOMIC_WRITE_TEST
+    if (s_atomicWriteTestHooks.closeFn)
+        return (int)s_atomicWriteTestHooks.closeFn(handle);
+#endif
+    return close(handle);
+}
+
+static S32 AtomicWrite(S32 handle, const void *buffer, U32 size) {
+#ifdef LBA2_ATOMIC_WRITE_TEST
+    if (s_atomicWriteTestHooks.writeFn)
+        return s_atomicWriteTestHooks.writeFn(handle, buffer, size);
+#endif
+    return Write(handle, buffer, size);
 }
 
 /* Durability of the rename itself: POSIX makes rename atomic against crashes,
@@ -241,8 +276,39 @@ static int AtomicGetPid(void) {
 #endif
 }
 
+/* The destination may fill the path buffer with its leaf even though its
+   directory still has room for a short sibling. Keep the temp in that same
+   directory so rename remains atomic, but use a bounded save-temp leaf rather
+   than extending the destination name. */
+static S32 AtomicMakeTempPath(char *tempPath, size_t tempPathSize,
+                              const char *finalPath, U32 counter) {
+    const char *slash = strrchr(finalPath, '/');
+#ifdef _WIN32
+    const char *backslash = strrchr(finalPath, '\\');
+    if (backslash && (!slash || backslash > slash))
+        slash = backslash;
+#endif
+    const size_t prefixLen = slash ? (size_t)(slash - finalPath + 1) : 0;
+    int n;
+
+    if (prefixLen >= tempPathSize)
+        return FALSE;
+    if (prefixLen)
+        memcpy(tempPath, finalPath, prefixLen);
+
+    n = snprintf(tempPath + prefixLen, tempPathSize - prefixLen,
+                 ".LBA.tmp.%u.%u", (unsigned int)AtomicGetPid(),
+                 (unsigned int)counter);
+    if (n < 0 || (size_t)n >= tempPathSize - prefixLen)
+        return FALSE;
+    return TRUE;
+}
+
 S32 OpenWriteAtomic(const char *finalPath) {
     assert(finalPath != NULL);
+
+    if (strlen(finalPath) >= ADELINE_MAX_PATH)
+        return 0;
 
     const int slot = AtomicSlotFind(0); // first free slot
     if (slot < 0) {
@@ -257,11 +323,8 @@ S32 OpenWriteAtomic(const char *finalPath) {
     char tempPath[ADELINE_MAX_PATH];
     S32 handle = 0;
     for (int attempt = 0; attempt < 64; attempt++) {
-        const int n = snprintf(tempPath, sizeof(tempPath), "%s.tmp.%d.%d",
-                               finalPath, AtomicGetPid(), ++counter);
-        if (n < 0 || (size_t)n >= sizeof(tempPath)) {
-            return 0; // path + temp suffix does not fit; fail rather than corrupt
-        }
+        if (!AtomicMakeTempPath(tempPath, sizeof(tempPath), finalPath, ++counter))
+            return 0; // no safe sibling temp fits; destination stays untouched
         const int fd = open(tempPath, O_WRONLY | O_CREAT | O_EXCL | O_BINARY,
                             (S_IRUSR | S_IWUSR));
         if (fd != -1) {
@@ -293,7 +356,7 @@ S32 CommitWriteAtomic(S32 handle) {
 
     // Always close the handle (even if the flush fails) so the fd never leaks.
     const int flushed = (AtomicFlush(handle) == 0);
-    const int closed = (close(handle) == 0);
+    const int closed = (AtomicClose(handle) == 0);
 
     if (!flushed || !closed) {
         unlink(s_atomicWriteSlots[slot].tempPath);
@@ -337,12 +400,17 @@ S32 WriteFileAtomic(const char *finalPath, const void *buffer, U32 size) {
     U32 offset = 0;
     while (offset < size) {
         const U32 chunk = (size - offset > 65536U) ? 65536U : (size - offset);
-        const S32 w = Write(handle, p + offset, chunk);
-        if (w < 0 || (U32)w != chunk) {
+        const S32 w = AtomicWrite(handle, p + offset, chunk);
+        if (w > 0 && (U32)w <= chunk) {
+            offset += (U32)w;
+            continue;
+        }
+        if (w < 0 && errno == EINTR)
+            continue;
+        {
             AbortWriteAtomic(handle);
             return 0;
         }
-        offset += chunk;
     }
 
     return CommitWriteAtomic(handle);
