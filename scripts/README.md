@@ -73,6 +73,7 @@ for reproducibility; cited from the format and effects docs.
 | Script | What it does | Invoked by |
 |--------|--------------|------------|
 | [dev/hqr_inspect.py](dev/hqr_inspect.py) | List / extract / decompress HQR archive entries (LZSS + LZMIT). Also a **shared library** imported by the art and LBA1 tools below. | [ENGINE_FILE_FORMATS.md](../docs/ENGINE_FILE_FORMATS.md), imported |
+| [dev/life_scene_audit.py](dev/life_scene_audit.py) | Fail-closed, scanner-reported fresh-start/direct-entry audit of `SCENE.HQR` Life programs: scene-level LM/LF worklist, full switch identity, signed branches, and local/cross-actor behaviour entries; reports proven hero-behaviour writes/queries without exporting game bytes, while flagging unsupported semantics and imported-save entry boundaries. | manual (P0 evidence) |
 | [dev/impact_disasm.py](dev/impact_disasm.py) | Disassemble and round-trip IMPACT effect bytecode (`RESS_IMPACT=47`). | [IMPACT_SCRIPTS.md](../docs/IMPACT_SCRIPTS.md) |
 | [dev/flow_dump.py](dev/flow_dump.py) | Decode FLOW particle-emitter definitions (`RESS_FLOW=45`). | [IMPACT_SCRIPTS.md](../docs/IMPACT_SCRIPTS.md) |
 | [dev/pof_dump.py](dev/pof_dump.py) | Decode POF 2D wireframe shapes (`RESS_POF=46`). | [IMPACT_SCRIPTS.md](../docs/IMPACT_SCRIPTS.md) |
