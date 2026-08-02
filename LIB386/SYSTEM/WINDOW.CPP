@@ -1,6 +1,7 @@
 #include <SYSTEM/WINDOW.H>
 
 #include <SYSTEM/ANDROID.H>
+#include <SYSTEM/FRAME_LIMIT.H>
 #include <SYSTEM/LOG.H>
 #include <SYSTEM/LOGPRINT.H>
 
@@ -54,10 +55,15 @@ static void SetLogicalPresentation(U32 resX, U32 resY) {
    Present-side frame cap, independent of vsync. Vsync alone is not a reliable
    pacer: it behaves differently across Metal/GL/Android drivers, does nothing
    when the compositor unthrottles occluded windows, and offers no way to cap
-   below the display refresh (battery / thermal budget on handhelds). 0 = off.
-   Deadline-based: the next deadline advances by exactly one period per frame
-   (no drift accumulation); if we fall behind by more than two periods (scene
-   hitch, window drag), re-anchor instead of sprinting to catch up. */
+   below the display refresh (frame-budget cap on handhelds -- the saving comes
+   from the render + present work the cap skips; the wait itself uses
+   SDL_DelayPrecise, whose sub-millisecond spin tail is negligible next to a
+   skipped frame). 0 = off. The deadline math lives in FRAME_LIMIT.CPP (pure,
+   host-tested); the wait runs BEFORE the present, so even the re-anchor after
+   a long stall can never put two frames on screen back to back. Pacing applies
+   only to frame commits (PresentRendererFrame / UnlockAndPresentRendererTexture)
+   -- event-driven repaints (window resize, fullscreen toggle) present
+   immediately, so an event storm is never serialized through the limiter. */
 static Uint64 frameLimitPeriodNs = 0;
 static Uint64 frameLimitDeadlineNs = 0;
 
@@ -68,37 +74,26 @@ void Window_SetFrameLimit(int fps) {
         return;
     }
     frameLimitPeriodNs = SDL_NS_PER_SECOND / (Uint64)fps;
-    frameLimitDeadlineNs = 0; // re-anchor on the next present
+    frameLimitDeadlineNs = 0; // re-anchor on the next paced present
 }
 
-static void FrameLimitPace(void) {
-    if (frameLimitPeriodNs == 0)
-        return;
-
-    const Uint64 now = SDL_GetTicksNS();
-
-    if (frameLimitDeadlineNs == 0)
-        frameLimitDeadlineNs = now + frameLimitPeriodNs;
-
-    if (now < frameLimitDeadlineNs) {
-        SDL_DelayPrecise(frameLimitDeadlineNs - now);
-        frameLimitDeadlineNs += frameLimitPeriodNs;
-    } else if (now - frameLimitDeadlineNs > 2 * frameLimitPeriodNs) {
-        frameLimitDeadlineNs = now + frameLimitPeriodNs; // re-anchor, no sprint
-    } else {
-        frameLimitDeadlineNs += frameLimitPeriodNs;
-    }
-}
-
-static void PresentCurrentTexture() {
+static void PresentCurrentTexture(bool paced) {
     assert(sdlRenderer != NULL);
     assert(sdlTexture != NULL);
 
     SDL_SetRenderDrawColor(sdlRenderer, 0, 0, 0, 255);
     SDL_RenderClear(sdlRenderer);
     SDL_RenderTexture(sdlRenderer, sdlTexture, NULL, NULL);
+
+    if (paced && frameLimitPeriodNs != 0) {
+        const U64 wait = FrameLimit_PlanWait((U64)SDL_GetTicksNS(),
+                                             (U64)frameLimitPeriodNs,
+                                             (U64 *)&frameLimitDeadlineNs);
+        if (wait != 0)
+            SDL_DelayPrecise((Uint64)wait);
+    }
+
     SDL_RenderPresent(sdlRenderer);
-    FrameLimitPace();
 }
 
 // --- Initialization ----------------------------------------------------------
@@ -334,7 +329,7 @@ void PresentRendererFrame(const void *pixels, U32 pitch) {
     assert(pixels != NULL);
 
     SDL_UpdateTexture(sdlTexture, NULL, pixels, (int)pitch);
-    PresentCurrentTexture();
+    PresentCurrentTexture(true);
 }
 
 bool LockRendererTexture(void **pixels, int *pitch) {
@@ -351,7 +346,7 @@ void UnlockAndPresentRendererTexture() {
     assert(sdlTexture != NULL);
 
     SDL_UnlockTexture(sdlTexture);
-    PresentCurrentTexture();
+    PresentCurrentTexture(true);
 }
 
 /* Map a window pixel to a framebuffer pixel via SDL's logical presentation (set
@@ -411,7 +406,7 @@ void SetWindowFullscreen(bool fullscreen) {
     }
 
     if ((sdlRenderer != NULL) && (sdlTexture != NULL)) {
-        PresentCurrentTexture();
+        PresentCurrentTexture(false); /* event repaint: never paced */
     }
 }
 
@@ -476,7 +471,7 @@ void HandleEventsWindow(const void *event) {
         break;
     case SDL_EVENT_WINDOW_RESIZED:
         if ((sdlRenderer != NULL) && (sdlTexture != NULL)) {
-            PresentCurrentTexture();
+            PresentCurrentTexture(false); /* event repaint: never paced */
         }
         break;
     case SDL_EVENT_QUIT:

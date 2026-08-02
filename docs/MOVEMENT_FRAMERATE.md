@@ -18,8 +18,9 @@ once per rendered frame per object (`GereObjAnim`,
 [SOURCES/OBJECT.CPP](../SOURCES/OBJECT.CPP), no catch-up loop). So how far an actor
 walks in a given span of *game-time* depends on the frame rate. It is only correct in a
 narrow band around 60 fps; both slower and faster frame rates lose distance, and the
-slowest-moving NPCs are hit hardest. The engine has no frame-rate limiter other than
-vsync, so movement quietly rides on vsync actually capping at 60 Hz or below.
+slowest-moving NPCs are hit hardest. Besides vsync, a present-side frame limiter
+(`FrameLimit` in lba2.cfg, `framelimit` console verb, off by default -- see
+[CONFIG.md](CONFIG.md)) can cap the presented rate where vsync does not.
 
 By contrast, everything that *is* `velocity × dt` (gravity/falling via `StepFalling`,
 conveyor belts via `StepShifting`, turning via `Beta`, projectiles, vehicles) goes
@@ -80,10 +81,11 @@ math (`INTERDEP.CPP`, `MOVE.CPP`, `ANIM.CPP`, `FRAME.CPP`) has had no behavioura
 in the port, only reformatting and warning fixes, and `--fixed-dt 16` displacement is
 bit-identical across recent commits. What changed is the *exposure*:
 
-- The game's only frame cap is vsync (`SDL_SetRenderVSync`,
-  [LIB386/SYSTEM/WINDOW.CPP](../LIB386/SYSTEM/WINDOW.CPP)); `DisplayVSync` defaults on
-  ([SOURCES/GLOBAL.CPP](../SOURCES/GLOBAL.CPP)). Turning it off, or a backend where SDL
-  vsync does not hard-block, runs uncapped into the high-fps loss.
+- The default frame caps are vsync (`SDL_SetRenderVSync`,
+  [LIB386/SYSTEM/WINDOW.CPP](../LIB386/SYSTEM/WINDOW.CPP); `DisplayVSync` defaults on)
+  and, when enabled, the present-side `FrameLimit` pacer (off by default). With both
+  off, or a backend where SDL vsync does not hard-block, the loop runs uncapped into
+  the high-fps loss.
 - The `ManageTime` fix (`ed0e7a64`, see [TIMING.md](TIMING.md)) made `TimerRefHR` track
   true wall-time honestly; before it, a lagging game clock masked the coupling behind
   uniform slowness.
@@ -110,10 +112,12 @@ Shape (the standard "fix your timestep"):
   rest.
 - Poll input once per rendered frame.
 
-Add a real frame-rate limiter as a backstop (sleep to 16 ms when vsync does not block),
-so correctness never depends on SDL vsync behaving identically across Metal, GL, and
-Android. Both belong in the same change, behind a config flag initially so it can be
-A/B'd against current behaviour.
+The frame-rate-limiter half of this landed as the present-side `FrameLimit` pacer
+(`framelimit` console verb; [LIB386/SYSTEM/FRAME_LIMIT.CPP](../LIB386/SYSTEM/FRAME_LIMIT.CPP)
+holds the host-tested deadline math). It paces presentation only: with the
+fixed-timestep sim on (the default), game speed is unaffected at any cap; with
+`FixedTimestep=0` (per-render simulation restored), any present cap -- vsync included --
+sets the simulation cadence too.
 
 The delicate part is not the anim math. It is separating the simulation block from the
 render (`AffScene`) and the input poll in `MainLoop`

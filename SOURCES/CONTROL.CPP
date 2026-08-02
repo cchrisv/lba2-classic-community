@@ -548,6 +548,11 @@ int Control_Begin(void) {
        unchanged (verified: dumps and screenshots are identical with vsync off). */
     Window_SetVSync(0);
 
+    /* Same reasoning for the present-side frame limiter: a persisted FrameLimit
+       (lba2.cfg) must not pace a headless run. Runtime-only disable -- the
+       persisted value is left untouched. */
+    Window_SetFrameLimit(0);
+
     /* Attract/demo mode: the scene's scripts drive the hero along authored tracks (a
        "canned playthrough"), and dialogues/choices auto-advance on the game clock instead
        of waiting for input. BeginDemoSlide() sets DemoSlide = TRUE; that flag routes

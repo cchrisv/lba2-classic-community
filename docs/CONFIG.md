@@ -77,7 +77,7 @@ lba2.cfg stores user preferences and last-save info. Read at startup, written at
 |-----|---------|--------|------|
 | MenuMouse | Optional mouse UX in game menus (`FlagMenuMouse` in code). Default 1 (on). Set 0 to match classic keyboard/joystick-only menus. See [MENU.md](MENU.md) | ReadConfigFile / WriteConfigFile | Options → Advanced options |
 | FollowCamera | Auto camera for exterior scenes (0=classic, 1=auto). Community addition, not in original game; menu label is "Auto camera" / "Classic camera" | ReadConfigFile / WriteConfigFile | Options → Advanced options |
-| FrameLimit | Present-side frame cap in fps (0 = off, else 15–240; out-of-band values fall back to 0). Independent of vsync: a pacing backstop where vsync misbehaves and a battery/thermal budget cap on handhelds. Presentation only — the fixed-timestep sim keeps game speed correct at any presented rate. Console verb `framelimit`. | ReadConfigFile / WriteConfigFile | — (console only) |
+| FrameLimit | Present-side frame cap in fps (0 = off, else 15–240; out-of-band values fall back to 0). Independent of vsync: a pacing backstop where vsync misbehaves and a battery/thermal budget cap on handhelds. Presentation only while the fixed-timestep sim is on (the default): game speed is unaffected at any cap. With `FixedTimestep=0` (per-render simulation), any present cap also sets the sim cadence. Console verb `framelimit`. Ignored by control-harness runs (they pace flat-out). | ReadConfigFile / WriteConfigFile | — (console only) |
 
 ## Code reference
 

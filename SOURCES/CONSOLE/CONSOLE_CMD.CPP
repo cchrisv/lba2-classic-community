@@ -1472,12 +1472,13 @@ static void cmd_framelimit(int argc, const char *argv[]) {
     if (!strcasecmp(arg, "off") || !strcmp(arg, "0")) {
         FrameLimit = 0;
     } else {
-        int fps = atoi(arg);
-        if (fps < 15 || fps > 240) {
+        char *end = NULL;
+        long fps = strtol(arg, &end, 10);
+        if (end == arg || *end != '\0' || fps < 15 || fps > 240) {
             Console_Print("framelimit: bad arg '%s' (use off, or 15..240).", arg);
             return;
         }
-        FrameLimit = fps;
+        FrameLimit = (S32)fps;
     }
 
     Window_SetFrameLimit(FrameLimit);
@@ -1958,8 +1959,9 @@ void Console_RegisterAll(void) {
     Console_RegisterCommandEx("framelimit", cmd_framelimit,
                               "Cap presented frame rate (no args = show state)",
                               "framelimit [off|15..240]",
-                              "Present-side cap independent of vsync (battery/thermal budget; vsync backstop). "
-                              "Presentation only -- sim speed is unaffected. Persists to lba2.cfg (FrameLimit key).");
+                              "Present-side cap independent of vsync (frame-budget cap; vsync backstop). "
+                              "With the default fixed-timestep sim, game speed is unaffected; with "
+                              "FixedTimestep=0 the cap also sets sim cadence. Persists to lba2.cfg (FrameLimit key).");
 
     Console_RegisterCommandEx("fixedtimestep", cmd_fixedtimestep,
                               "Throttle the sim to ~60 Hz so movement is frame-rate independent",
