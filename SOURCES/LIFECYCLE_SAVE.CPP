@@ -64,8 +64,11 @@ static bool SafeToSaveNow(void) {
        harness run must not rewrite the player's Resume slot. */
     if (Save_AutoDisabled())
         return false;
-    if (!GameInProgress)
-        return false;
+    /* Deliberately NOT GameInProgress: that flag marks "a game exists to
+       return to" for the menu, and is FALSE for the whole of MainLoop (see
+       GAMEMENU.CPP), so gating on it would make this never fire during
+       gameplay -- which is the only time it matters. Being in a playable
+       state is what the flags below establish. */
     if (!SavingEnable)
         return false;
     if (FlagPlayAcf)
