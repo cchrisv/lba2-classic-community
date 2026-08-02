@@ -85,6 +85,12 @@ void ManageEvents() {
         }
     }
 
+    /* This is intentionally after SDL dispatch rather than in the window
+       callback: SDL_EVENT_QUIT itself remains request-only, while every main
+       thread loop that pumps events (gameplay, menus, and modals) shares this
+       one bounded shutdown observation point. */
+    Window_DispatchQuitRequest();
+
     // TODO: Pump audio events (refer to WINSYS.CPP)
 }
 
