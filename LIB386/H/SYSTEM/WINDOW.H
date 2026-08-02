@@ -67,11 +67,17 @@ void Window_SetVSync(int enabled);
 
 // Present-side frame cap independent of vsync (0 = off). A reliability backstop
 // where vsync misbehaves (driver differences, unthrottled/occluded windows) and
-// a battery/thermal budget cap on handhelds (e.g. cap 30 on battery). Paces the
-// present with a drift-free deadline; presentation only, no effect on rendered
-// pixels or simulation state (the fixed-timestep sim keeps speed correct at any
-// presented rate).
+// a frame-budget cap on handhelds. Paces the present with a drift-free
+// deadline; presentation only, no effect on rendered pixels or simulation
+// state (the fixed-timestep sim keeps speed correct at any presented rate).
 void Window_SetFrameLimit(int fps);
+
+/* App-lifecycle notification hooks (Android background / termination / memory
+   pressure). The window layer only forwards the signal; the game layer decides
+   what to do and when -- these fire from the event pump, which can run while a
+   modal sub-loop owns engine buffers. Pass NULL to unregister. */
+typedef void (*LifecycleHookFn)(void);
+void Window_SetLifecycleHooks(LifecycleHookFn onSaveRequest, LifecycleHookFn onLowMemory);
 
 void SetWindowRelativeMouse(bool enable);
 void ManageWindow();

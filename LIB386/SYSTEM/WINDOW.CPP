@@ -29,6 +29,17 @@ U32 windowSurfaceResX = 0;
 U32 windowSurfaceResY = 0;
 bool windowFullscreenEnabled = false;
 
+/* Lifecycle hooks. Registered by the game layer (SOURCES/LIFECYCLE_SAVE) so
+   this platform file stays free of game dependencies; NULL until then, which
+   is also the state for tools and tests that link LIB386 alone. */
+static LifecycleHookFn s_lifecycleSaveRequest = NULL;
+static LifecycleHookFn s_lifecycleLowMemory = NULL;
+
+void Window_SetLifecycleHooks(LifecycleHookFn onSaveRequest, LifecycleHookFn onLowMemory) {
+    s_lifecycleSaveRequest = onSaveRequest;
+    s_lifecycleLowMemory = onLowMemory;
+}
+
 static void ApplyGameWindowHideSystemCursor(void) {
     SDL_HideCursor();
     /* Clear default cursor; some WMs still show an arrow until this runs. */
@@ -473,6 +484,22 @@ void HandleEventsWindow(const void *event) {
         if ((sdlRenderer != NULL) && (sdlTexture != NULL)) {
             PresentCurrentTexture(false); /* event repaint: never paced */
         }
+        break;
+    /* App-lifecycle signals (Android: backgrounding, imminent termination,
+       memory pressure; desktop backends raise them too where the platform has
+       an equivalent). They only notify -- the hooks raise a request that the
+       main loop services from a steady state, because these arrive
+       synchronously from the event pump and the engine may be inside a modal
+       sub-loop with its buffers mid-transition. Hooks are optional so LIB386
+       keeps no dependency on the game layer. */
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+    case SDL_EVENT_TERMINATING:
+        if (s_lifecycleSaveRequest != NULL)
+            s_lifecycleSaveRequest();
+        break;
+    case SDL_EVENT_LOW_MEMORY:
+        if (s_lifecycleLowMemory != NULL)
+            s_lifecycleLowMemory();
         break;
     case SDL_EVENT_QUIT:
         exit(0); // TODO: Implement graceful exit
