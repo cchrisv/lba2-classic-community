@@ -96,6 +96,12 @@ void PushQuitEvent(void) {
     CHECK(SDL_PushEvent(&event));
 }
 
+void PushAppEvent(SDL_EventType type) {
+    SDL_Event event = {};
+    event.type = type;
+    CHECK(SDL_PushEvent(&event));
+}
+
 void PushEscapeEvent(void) {
     SDL_Event event = {};
     event.type = SDL_EVENT_KEY_DOWN;
@@ -320,6 +326,100 @@ int main() {
     ManageEvents();
     CHECK(g_quitObserverCalls == 1);
     CHECK(g_commitCalls == 1);
+    Window_TestResetQuitState(FALSE);
+
+    /* App-lifecycle seam. SDL_SendAppEvent hands SDL_EVENT_WILL_ENTER_BACKGROUND
+       and friends straight to the event watches and never queues them, so the
+       poll loop cannot see them on any platform; and on Android the next pump
+       parks this thread until a resume that may never come. Both together mean
+       the Resume slot has to be written from the watch, before ManageEvents runs
+       again -- so that is what these cases assert. */
+    Reset(TRUE, TRUE);
+    Window_TestResetQuitState(TRUE);
+    Window_SetLifecycleHooks(TestWindowSaveRequest, NULL);
+    Window_SetLifecycleCommitHook(LifecycleSave_Tick);
+    Window_TestInstallLifecycleWatch(TRUE);
+
+    PushAppEvent(SDL_EVENT_WILL_ENTER_BACKGROUND);
+    CHECK(g_commitCalls == 1);
+    CHECK(!LifecycleSave_IsPending());
+    /* Android raises DID immediately after WILL. The already-satisfied request
+       must not be rewritten -- one background, one write. */
+    PushAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(g_commitCalls == 1);
+    /* And draining the queue afterwards must contribute nothing: the poll-loop
+       handler no longer carries these cases. */
+    ManageEvents();
+    CHECK(g_commitCalls == 1);
+    CHECK(!LifecycleSave_IsPending());
+
+    /* Declined at WILL because the engine is mid-transition: the request stays
+       pending, and DID is a free retry rather than a second request. */
+    Reset(FALSE, TRUE);
+    PushAppEvent(SDL_EVENT_WILL_ENTER_BACKGROUND);
+    CHECK(g_commitCalls == 0);
+    CHECK(LifecycleSave_IsPending());
+    CHECK(LifecycleSave_TestRequestedGeneration() == 1);
+    g_safe = TRUE;
+    PushAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(g_commitCalls == 1);
+    CHECK(LifecycleSave_TestRequestedGeneration() == 1);
+    CHECK(!LifecycleSave_IsPending());
+
+    /* Termination gets its own attempt: Android sends it from onDestroy, after
+       flushing every queued event. */
+    Reset(TRUE, TRUE);
+    PushAppEvent(SDL_EVENT_TERMINATING);
+    CHECK(g_commitCalls == 1);
+    CHECK(!LifecycleSave_IsPending());
+
+    /* Inert once the window layer has been torn down, so a terminate landing
+       during shutdown cannot commit against dismantled state. */
+    Reset(TRUE, TRUE);
+    Window_TestResetQuitState(FALSE);
+    Window_SetLifecycleHooks(TestWindowSaveRequest, NULL);
+    Window_SetLifecycleCommitHook(LifecycleSave_Tick);
+    PushAppEvent(SDL_EVENT_TERMINATING);
+    CHECK(g_commitCalls == 0);
+    CHECK(!LifecycleSave_IsPending());
+
+    /* A backend that sends DID without a preceding WILL (SDL's GDK path does
+       exactly this) must still write. Commit-only on DID would find nothing
+       pending and silently reproduce the original data-loss bug. */
+    Reset(TRUE, TRUE);
+    Window_TestResetQuitState(TRUE);
+    Window_SetLifecycleHooks(TestWindowSaveRequest, NULL);
+    Window_SetLifecycleCommitHook(LifecycleSave_Tick);
+    PushAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(g_commitCalls == 1);
+    CHECK(!LifecycleSave_IsPending());
+
+    /* Returning to the foreground re-arms, so the next background writes again
+       rather than being mistaken for the previous cycle's DID. */
+    PushAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+    Reset(TRUE, TRUE);
+    PushAppEvent(SDL_EVENT_WILL_ENTER_BACKGROUND);
+    CHECK(g_commitCalls == 1);
+    PushAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(g_commitCalls == 1); /* still one write for the cycle */
+
+    /* The commit-from-event entry point additionally requires MainLoop's own
+       pump. A modal sub-loop pumps SDL events too, and the serializer borrows
+       the scratch buffers a modal is using, so a background arriving there must
+       stay pending instead of writing. */
+    Reset(TRUE, TRUE);
+    Window_SetLifecycleCommitHook(LifecycleSave_CommitFromEvent);
+    PushAppEvent(SDL_EVENT_WILL_ENTER_BACKGROUND);
+    CHECK(g_commitCalls == 0);      /* outside the main-loop pump: declined */
+    CHECK(LifecycleSave_IsPending()); /* but not lost */
+    LifecycleSave_BeginMainLoopPump();
+    PushAppEvent(SDL_EVENT_TERMINATING);
+    CHECK(g_commitCalls == 1); /* inside the main-loop pump: committed */
+    LifecycleSave_EndMainLoopPump();
+    CHECK(!LifecycleSave_IsPending());
+
+    Window_TestInstallLifecycleWatch(FALSE);
+    ManageEvents();
     Window_TestResetQuitState(FALSE);
 
     /* Save() uses a full-write/sync/close/rename atomic transaction. */

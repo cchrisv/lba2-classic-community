@@ -79,6 +79,33 @@ void Window_SetFrameLimit(int fps);
 typedef void (*LifecycleHookFn)(void);
 void Window_SetLifecycleHooks(LifecycleHookFn onSaveRequest, LifecycleHookFn onLowMemory);
 
+/* Optional commit hook for the app-lifecycle path.
+
+   SDL never queues SDL_EVENT_WILL_ENTER_BACKGROUND / _DID_ENTER_BACKGROUND /
+   _WILL_ENTER_FOREGROUND / _DID_ENTER_FOREGROUND / _TERMINATING / _LOW_MEMORY.
+   SDL_SendAppEvent hands those six straight to the event watches and returns
+   without touching the queue, so SDL_PollEvent cannot observe them on any
+   platform -- SDL_events.h states on each one that it "must be handled in a
+   callback set with SDL_AddEventWatch()". SDL_EVENT_QUIT is not in that set and
+   is queued normally, which is why the quit seam works from the poll loop and
+   the background seam never fired.
+
+   Raising a request for the main loop is not enough either. On Android the
+   backgrounding events come from SDL_PumpEvents itself (SDL_events.c calls
+   Android_PumpEvents, which runs Android_OnPause inline), and with
+   SDL_HINT_ANDROID_BLOCK_ON_PAUSE at its default the very next pump parks this
+   thread until the app is resumed -- which may never happen, since the OS is
+   free to kill a backgrounded process. So the main loop gets no iteration
+   between the signal and the kill, and a deferred write is never written.
+
+   The watch therefore runs this hook synchronously, in the one window where the
+   write can still land. The game layer is expected to point it at a commit that
+   applies its own steady-state predicate and declines when the engine is
+   mid-transition: the watch adds an opportunity to commit, it does not weaken
+   what counts as safe to commit. Optional, so LIB386 keeps no dependency on the
+   game layer. */
+void Window_SetLifecycleCommitHook(LifecycleHookFn onCommitNow);
+
 /* SDL_EVENT_QUIT only records a request in the event handler. The common
    post-dispatch event-loop observation point invokes this optional game-layer
    hook once, on the main thread, so menus and modal loops reach the same
@@ -97,6 +124,10 @@ bool Window_QuitRequested(void);
 /* Focused-test seam: enables only the real SDL quit dispatch without creating
    a video window. Production builds do not compile this API. */
 void Window_TestResetQuitState(S32 initialized);
+
+/* Focused-test seam: install (nonzero) or remove (zero) the app-lifecycle event
+   watch that InitWindow registers. Production builds do not compile this API. */
+void Window_TestInstallLifecycleWatch(S32 install);
 #endif
 
 void SetWindowRelativeMouse(bool enable);

@@ -34,6 +34,11 @@ bool windowFullscreenEnabled = false;
    is also the state for tools and tests that link LIB386 alone. */
 static LifecycleHookFn s_lifecycleSaveRequest = NULL;
 static LifecycleHookFn s_lifecycleLowMemory = NULL;
+static LifecycleHookFn s_lifecycleCommitNow = NULL;
+/* True once this background cycle has raised a save request, so WILL+DID (the
+   Android pair) writes once while a DID-only backend still writes at all.
+   Cleared when the app returns to the foreground. */
+static bool s_backgroundRequestRaised = false;
 static LifecycleQuitHookFn s_lifecycleQuitHook = NULL;
 static bool s_quitRequested = false;
 static bool s_quitDispatchStarted = false;
@@ -43,8 +48,79 @@ void Window_SetLifecycleHooks(LifecycleHookFn onSaveRequest, LifecycleHookFn onL
     s_lifecycleLowMemory = onLowMemory;
 }
 
+void Window_SetLifecycleCommitHook(LifecycleHookFn onCommitNow) {
+    s_lifecycleCommitNow = onCommitNow;
+}
+
 void Window_SetLifecycleQuitHook(LifecycleQuitHookFn onQuit) {
     s_lifecycleQuitHook = onQuit;
+}
+
+/* SDL_AddEventWatch callback: see Window_SetLifecycleCommitHook in WINDOW.H for
+   why these events are unreachable from the poll loop and why the commit cannot
+   wait for the main loop.
+
+   Threading: not a foreign-thread callback on the platforms this build targets.
+   SDL_PumpEvents itself drives the Android lifecycle queue (SDL_events.c calls
+   Android_PumpEvents, which runs Android_OnPause -> SDL_SendAppEvent inline), so
+   this runs on the thread already inside ManageEvents -- the main thread, with
+   the engine state it is about to serialize all to itself. The Java UI thread
+   only enqueues a token in nativePause and returns. iOS is the same shape. That
+   is what makes committing from here safe; SDL_AddEventWatch makes no such
+   guarantee in general, so nothing beyond the game-layer hooks may be touched
+   here.
+
+   The return value is ignored for watches (SDL_events.h); true keeps the
+   documented "permit the event" meaning if this is ever reused as a filter. */
+static bool SDLCALL Window_LifecycleEventWatch(void *userdata, SDL_Event *event) {
+    (void)userdata;
+
+    if (event == NULL || !windowSystemInitialized)
+        return true;
+
+    switch (event->type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+    case SDL_EVENT_TERMINATING:
+        /* Raise-then-commit in the same callback: this is the only window in
+           which the write can still happen. The commit hook re-checks the
+           engine's own steady-state predicate and declines if it is unsafe, in
+           which case the request simply stays pending for the main loop, which
+           is exactly the pre-existing behaviour. */
+        s_backgroundRequestRaised = true;
+        if (s_lifecycleSaveRequest != NULL)
+            s_lifecycleSaveRequest();
+        if (s_lifecycleCommitNow != NULL)
+            s_lifecycleCommitNow();
+        break;
+    case SDL_EVENT_DID_ENTER_BACKGROUND:
+        /* Android's Android_OnPause raises WILL then DID back to back, so
+           raising a second request here would write the Resume slot twice per
+           background; after a WILL this is commit-only, which is a free retry
+           if the WILL attempt was declined.
+
+           But WILL is not universal: SDL's GDK backend sends DID on its own
+           (SDL_gdk.cpp). Without a WILL there is no pending request, the commit
+           would be a no-op, and that backend would silently keep the original
+           data-loss bug -- so raise one here in that case. */
+        if (!s_backgroundRequestRaised && s_lifecycleSaveRequest != NULL)
+            s_lifecycleSaveRequest();
+        s_backgroundRequestRaised = true;
+        if (s_lifecycleCommitNow != NULL)
+            s_lifecycleCommitNow();
+        break;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND:
+        /* Arm the next background cycle. */
+        s_backgroundRequestRaised = false;
+        break;
+    case SDL_EVENT_LOW_MEMORY:
+        if (s_lifecycleLowMemory != NULL)
+            s_lifecycleLowMemory();
+        break;
+    default:
+        break;
+    }
+
+    return true;
 }
 
 void Window_DispatchQuitRequest(void) {
@@ -67,9 +143,22 @@ void Window_TestResetQuitState(S32 initialized) {
     windowSystemInitialized = initialized != 0;
     s_lifecycleSaveRequest = NULL;
     s_lifecycleLowMemory = NULL;
+    s_lifecycleCommitNow = NULL;
     s_lifecycleQuitHook = NULL;
     s_quitRequested = false;
     s_quitDispatchStarted = false;
+    s_backgroundRequestRaised = false;
+}
+
+/* Focused-test seam: registers the same watch InitWindow installs, without
+   standing up a video window. The host suite has no other way to reach the
+   app-lifecycle path, since SDL_PollEvent structurally never sees those
+   events -- which is exactly how the defect stayed invisible to it. */
+void Window_TestInstallLifecycleWatch(S32 install) {
+    if (install)
+        SDL_AddEventWatch(Window_LifecycleEventWatch, NULL);
+    else
+        SDL_RemoveEventWatch(Window_LifecycleEventWatch, NULL);
 }
 #endif
 
@@ -239,11 +328,28 @@ bool InitWindow(const char *title) {
 
     windowTitle = title;
     windowSystemInitialized = true;
+
+    /* The app-lifecycle events are only observable here, not in the poll loop --
+       see Window_SetLifecycleCommitHook in WINDOW.H. Registered after the video
+       subsystem is up; a failure is logged rather than fatal, since it costs
+       backgrounding durability, not the run. */
+    if (!SDL_AddEventWatch(Window_LifecycleEventWatch, NULL)) {
+        Log_Warn("Unable to register the lifecycle event watch; a background "
+                 "may not autosave.\n\tSDL Message: %s",
+                 SDL_GetError());
+    }
+
     return true;
 }
 
 void EndWindow() {
     if (windowSystemInitialized) {
+        /* Paired with the registration in InitWindow. Android sends
+           SDL_EVENT_TERMINATING from onDestroy, which can land while the engine
+           is already tearing down; the watch must not survive to run a commit
+           against state this call is dismantling. */
+        SDL_RemoveEventWatch(Window_LifecycleEventWatch, NULL);
+
         DestroyWindowSurface();
 
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -604,22 +710,11 @@ void HandleEventsWindow(const void *event) {
             PresentCurrentTexture(false); /* event repaint: never paced */
         }
         break;
-    /* App-lifecycle signals (Android: backgrounding, imminent termination,
-       memory pressure; desktop backends raise them too where the platform has
-       an equivalent). They only notify -- the hooks raise a request that the
-       main loop services from a steady state, because these arrive
-       synchronously from the event pump and the engine may be inside a modal
-       sub-loop with its buffers mid-transition. Hooks are optional so LIB386
-       keeps no dependency on the game layer. */
-    case SDL_EVENT_WILL_ENTER_BACKGROUND:
-    case SDL_EVENT_TERMINATING:
-        if (s_lifecycleSaveRequest != NULL)
-            s_lifecycleSaveRequest();
-        break;
-    case SDL_EVENT_LOW_MEMORY:
-        if (s_lifecycleLowMemory != NULL)
-            s_lifecycleLowMemory();
-        break;
+    /* The app-lifecycle signals (backgrounding, imminent termination, memory
+       pressure) are deliberately absent here. SDL_SendAppEvent never puts them
+       on the queue, so cases for them in this switch are unreachable on every
+       platform -- they are handled in Window_LifecycleEventWatch instead. Do not
+       add them back; that is the defect this seam was rewritten to fix. */
     case SDL_EVENT_QUIT:
         /* Request-only SDL callback: the shared event pump observes the flag
            after this batch and invokes the game-layer bounded drain. */
