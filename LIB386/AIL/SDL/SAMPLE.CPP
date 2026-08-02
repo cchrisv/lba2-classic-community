@@ -321,12 +321,36 @@ static void MixVoices(S16 *out, int numFrames) {
 
 static S16 mixChunkBuf[MIX_CHUNK_FRAMES * 2];
 
+/* Device-service starvation probe. The device pulls at a steady cadence
+   (MIX_CHUNK_FRAMES at SAMPLE_RATE ≈ 23 ms); a callback gap beyond ~3 chunk
+   durations while unpaused means the OS starved the audio thread long enough
+   for an audible dropout. Counted on the audio thread, read from the game
+   thread -- atomic. Pause resets the gap anchor so pause/resume never counts. */
+static SDL_AtomicInt s_underrunCount;
+static Uint64 s_lastCallbackNs = 0;
+#define UNDERRUN_GAP_NS ((Uint64)3 * MIX_CHUNK_FRAMES * 1000000000ULL / SAMPLE_RATE)
+
+U32 GetAudioUnderrunCount(void) {
+    return (U32)SDL_GetAtomicInt(&s_underrunCount);
+}
+
+void ResetAudioUnderrunCount(void) {
+    SDL_SetAtomicInt(&s_underrunCount, 0);
+}
+
 static void SDLCALL SampleStreamCallback(void *userdata, SDL_AudioStream *stream,
                                          int additional_amount, int total_amount) {
     (void)userdata;
     (void)total_amount;
-    if (samplesPaused || additional_amount <= 0)
+    if (samplesPaused || additional_amount <= 0) {
+        s_lastCallbackNs = 0; // paused/idle gaps are not underruns
         return;
+    }
+
+    const Uint64 nowNs = SDL_GetTicksNS();
+    if (s_lastCallbackNs != 0 && nowNs - s_lastCallbackNs > UNDERRUN_GAP_NS)
+        SDL_AddAtomicInt(&s_underrunCount, 1);
+    s_lastCallbackNs = nowNs;
     int bytesLeft = additional_amount;
     while (bytesLeft > 0) {
         int frames = bytesLeft / (2 * (int)sizeof(S16));

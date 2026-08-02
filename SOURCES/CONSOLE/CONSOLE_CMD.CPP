@@ -1077,6 +1077,8 @@ static void cmd_audio(int argc, const char *argv[]) {
         if (strcmp(action, "status") == 0) {
             Console_Print("samplesPaused=%d  Sample_Driver_Enabled=%d",
                           GetSamplesPausedCount(), Sample_Driver_Enabled);
+            Console_Print("audioUnderruns=%u (device-service gaps; see AIL SAMPLE.H)",
+                          (unsigned)GetAudioUnderrunCount());
             Console_Print("Audio backend logging: %s",
                           SfxLogIsEnabled() ? "ON" : "OFF");
             return;

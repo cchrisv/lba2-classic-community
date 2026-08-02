@@ -1984,6 +1984,10 @@ restartloop:
         Control_InputAdvance(nSimSteps);
 
     sim_step:
+        /* Sim phase accumulates: with fixed-timestep on, each of the frame's N
+           sub-steps re-enters here and the per-frame sample sums them, so
+           sim_us is the frame's total simulation cost at any sub-step count. */
+        Perftrace_PhaseBegin(PERFTRACE_PHASE_SIM);
         if (FixedTimestep > 0) {
             TimerRefHR = simBaseRef + (U32)(simStep + 1) * (U32)FixedTimestep;
             if (simStep > 0) {
@@ -2273,6 +2277,8 @@ restartloop:
         }
 
         /*-------------------------------------------------------------------------*/
+
+        Perftrace_PhaseEnd(PERFTRACE_PHASE_SIM);
 
         if (FixedTimestep > 0 && ++simStep < nSimSteps)
             goto sim_step; // run the next fixed sub-step of this frame
