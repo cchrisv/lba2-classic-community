@@ -1455,6 +1455,42 @@ static void cmd_vsync(int argc, const char *argv[]) {
     Console_Print("Vsync: %s", DisplayVSync ? "ON" : "OFF");
 }
 
+/* framelimit [off|<fps>]: present-side frame cap independent of vsync (0 = off).
+   Backstop where vsync misbehaves (driver differences, unthrottled occluded
+   windows) and a battery/thermal budget cap on handhelds. Presentation only --
+   the fixed-timestep sim keeps game speed correct at any presented rate.
+   Persists to lba2.cfg (FrameLimit key). */
+static void cmd_framelimit(int argc, const char *argv[]) {
+    if (argc < 2) {
+        if (FrameLimit)
+            Console_Print("Frame limit: %d fps", (int)FrameLimit);
+        else
+            Console_Print("Frame limit: OFF");
+        Console_Print("Usage: framelimit <off|15..240>");
+        return;
+    }
+
+    const char *arg = argv[1];
+    if (!strcasecmp(arg, "off") || !strcmp(arg, "0")) {
+        FrameLimit = 0;
+    } else {
+        char *end = NULL;
+        long fps = strtol(arg, &end, 10);
+        if (end == arg || *end != '\0' || fps < 15 || fps > 240) {
+            Console_Print("framelimit: bad arg '%s' (use off, or 15..240).", arg);
+            return;
+        }
+        FrameLimit = (S32)fps;
+    }
+
+    Window_SetFrameLimit(FrameLimit);
+    DefFileBufferWriteValue("FrameLimit", FrameLimit);
+    if (FrameLimit)
+        Console_Print("Frame limit: %d fps", (int)FrameLimit);
+    else
+        Console_Print("Frame limit: OFF");
+}
+
 /* fixedtimestep [on|off|toggle|<ms>]: issue #358. Throttle the simulation to advance at
    most once per <ms> of game-time (on = 16 = ~60 Hz) so movement/animation stops speeding
    up or freezing above 60 fps (vsync off, high-refresh). off/0 restores per-frame sim.
@@ -1921,6 +1957,13 @@ void Console_RegisterAll(void) {
                               "Toggle vertical sync (no args = show state)",
                               "vsync [on|off|toggle]",
                               "Caps the frame rate to the display refresh. Persists to lba2.cfg (VSync key).");
+
+    Console_RegisterCommandEx("framelimit", cmd_framelimit,
+                              "Cap presented frame rate (no args = show state)",
+                              "framelimit [off|15..240]",
+                              "Present-side cap independent of vsync (frame-budget cap; vsync backstop). "
+                              "With the default fixed-timestep sim, game speed is unaffected; with "
+                              "FixedTimestep=0 the cap also sets sim cadence. Persists to lba2.cfg (FrameLimit key).");
 
     Console_RegisterCommandEx("fixedtimestep", cmd_fixedtimestep,
                               "Throttle the sim to ~60 Hz so movement is frame-rate independent",

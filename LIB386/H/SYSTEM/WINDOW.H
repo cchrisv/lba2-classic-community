@@ -65,6 +65,14 @@ bool Window_SupportsWindowedMode(void);
 // pixels or simulation state.
 void Window_SetVSync(int enabled);
 
+// Present-side frame cap independent of vsync (0 = off). A reliability backstop
+// where vsync misbehaves (driver differences, unthrottled/occluded windows) and
+// a battery/thermal budget cap on handhelds (e.g. cap 30 on battery). Paces the
+// present with a drift-free deadline; presentation only, no effect on rendered
+// pixels or simulation state (the fixed-timestep sim keeps speed correct at any
+// presented rate).
+void Window_SetFrameLimit(int fps);
+
 void SetWindowRelativeMouse(bool enable);
 void ManageWindow();
 void HandleEventsWindow(const void *event);

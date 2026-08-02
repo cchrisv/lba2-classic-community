@@ -39,8 +39,12 @@
         android:requestLegacyExternalStorage="true"
         android:extractNativeLibs="false">
 
-        <!-- SDL3 provides the Java Activity wrapper -->
-        <activity android:name="org.libsdl.app.SDLActivity"
+        <!-- LBA2Activity extends SDL3's SDLActivity to forward launch-intent
+             extras (lba2cc.args / lba2cc.argline) to the engine as argv, so
+             the CLI control harness works over `adb shell am start` on
+             debuggable builds. Behaves identically to stock SDLActivity when
+             launched normally. -->
+        <activity android:name="org.lbalab.lba2cc.LBA2Activity"
             android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
             android:screenOrientation="sensorLandscape"
             android:exported="true">

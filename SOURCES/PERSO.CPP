@@ -2401,6 +2401,16 @@ void ReadConfigFile(void) {
        Res_LoadBoot* pre-read is needed. */
     Window_SetVSync(DisplayVSync);
 
+    /* Present-side frame cap (0 = off). Clamp to a sane band: below 15 fps the
+       game is unplayable and a typo'd cfg value shouldn't brick the loop; above
+       240 the cap is meaningless on any real display. */
+    FrameLimit = DefFileBufferReadValueDefault("FrameLimit", 0);
+
+    if (FrameLimit != 0 AND(FrameLimit < 15 OR FrameLimit > 240))
+        FrameLimit = 0;
+
+    Window_SetFrameLimit(FrameLimit);
+
     /* #358 fixed-timestep throttle. Default 16 ms (~60 Hz sim) so movement is frame-rate
        independent above 60 fps; 0 restores the historical per-frame simulation. Clamp to a
        sane range (a value near a frame time; 0 = off). See docs/MOVEMENT_FRAMERATE.md. */
@@ -2530,6 +2540,7 @@ void WriteConfigFile(void) {
     DefFileBufferWriteValue("FullScreen", VideoFullScreen);
     DefFileBufferWriteValue("DisplayFullScreen", DisplayFullScreen);
     DefFileBufferWriteValue("VSync", DisplayVSync);
+    DefFileBufferWriteValue("FrameLimit", FrameLimit);
     DefFileBufferWriteValue("FixedTimestep", FixedTimestep);
     DefFileBufferWriteValue("ConsoleToggleKey", Console_GetToggleScancode());
     /* Render resolution. Read at boot by Res_LoadBootDimensions (CLI > cfg >
