@@ -176,6 +176,11 @@ adb shell am start -n org.lbalab.lba2cc/.LBA2Activity --esa lba2cc.args "--tick,
 wherever the command wrote them (use `/sdcard/lba2cc/…` so `adb pull` can
 fetch them). **Release (non-debuggable) builds ignore the extras**, so shipping
 APKs cannot have arguments injected by other apps.
+**Gamepad auto-hide.** The overlay follows gamepad presence: connecting a pad
+(or booting a handheld with built-in controls) hides it, and the last
+disconnect brings it back. Tapping **HIDE** is a deliberate choice and pins the
+overlay's state for the rest of the session, overriding the heuristic. Android
+TV is unaffected — the overlay is already disabled there at init.
 
 ## Limitations
 

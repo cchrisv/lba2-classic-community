@@ -1,5 +1,7 @@
 #include "TOUCH_INPUT.H"
 
+#include "JOYSTICK.H"
+
 #include <SYSTEM/ANDROID.H>
 #include <SYSTEM/KEYBOARD.H>
 #include <SYSTEM/KEYBOARD_KEYS.H>
@@ -247,6 +249,36 @@ S32 TouchOverlay_IsActive(void) {
     return s_active;
 }
 
+/* Gamepad-driven auto-hide. A handheld with physical controls (or any pad
+   plugged into a phone) has no use for the on-screen overlay, and it covers
+   the game. The overlay follows pad presence unless the player has taken
+   manual control of it this session -- an explicit HIDE/show tap wins, on the
+   principle that a deliberate choice outranks a heuristic.
+
+   Called once per frame; cheap (a pointer test inside JoystickIsPresent). */
+static S32 s_manualOverride = 0;
+
+void TouchOverlay_NoteManualToggle(void) {
+    s_manualOverride = 1;
+}
+
+void TouchOverlay_UpdateForGamepad(void) {
+#ifdef __ANDROID__
+    if (s_manualOverride)
+        return;
+    if (IsAndroidTVDevice())
+        return; /* already disabled at init; nothing to follow */
+
+    const S32 wantActive = JoystickIsPresent() ? 0 : 1;
+    if (wantActive != s_active) {
+        TouchOverlay_SetActive(wantActive);
+        LogPrintf("TouchOverlay: %s (gamepad %s)\n",
+                  wantActive ? "shown" : "hidden",
+                  wantActive ? "disconnected" : "connected");
+    }
+#endif
+}
+
 void TouchOverlay_SetActive(S32 active) {
     if (active == s_active)
         return;
@@ -283,6 +315,9 @@ S32 TouchOverlay_HandleEvent(const void *sdlEvent) {
         if (idx >= 0) {
             /* HIDE button toggles visibility — always responsive */
             if (kButtons[idx].id == BTN_HIDE) {
+                /* Deliberate player choice outranks the gamepad heuristic for
+                   the rest of the session. */
+                TouchOverlay_NoteManualToggle();
                 TouchOverlay_SetActive(!s_active);
                 consumed = 1;
             } else if (s_active) {
