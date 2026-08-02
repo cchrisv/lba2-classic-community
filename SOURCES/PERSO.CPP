@@ -1,4 +1,5 @@
 #include "C_EXTERN.H"
+#include "LIFECYCLE_SAVE.H"
 #include "IMAGE_LOAD.H"
 
 #include "BUILD_INFO.h" /* LBA2_VERSION_STRING (for --version flag) */
@@ -833,6 +834,12 @@ restartloop:
     startloop:
 
         Perftrace_FrameBegin();
+
+        /* Service a deferred lifecycle autosave request from the top of a
+           steady iteration: buffers are settled here, before this frame's
+           simulation and render. A no-op unless a request is pending and the
+           engine is in a safe state. */
+        LifecycleSave_Tick();
 
         /* Runtime resolution-switch keep/revert dialog. Pending whenever
            cmd_resolution (or a future menu path) fires a switch; runs once
@@ -3044,6 +3051,10 @@ int main(int argc, char *argv[]) {
 
     /* Perftrace: ring-buffer per-frame timing capture; off by default, opt-in
        via the `perftrace` console verb. See docs/PERFTRACE.md. */
+    /* Lifecycle: events only raise a request; MainLoop services it from a
+       steady state (see SOURCES/LIFECYCLE_SAVE.CPP). */
+    Window_SetLifecycleHooks(LifecycleSave_Request, LifecycleSave_OnLowMemory);
+
     Perftrace_Init();
     SetPresentTimingCallbacks(Perftrace_PresentBegin, Perftrace_PresentEnd);
 

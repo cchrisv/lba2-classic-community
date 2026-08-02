@@ -168,7 +168,15 @@ by editing the `kButtons[]` table (normalised 0..1 coordinates).
   island instead of prompting.
 - **Save/resume**: Android lifecycle pause/resume is handled by SDL3
   (window focus events). Surface re-creation is managed by the existing
-  SDL3 infrastructure.
+  SDL3 infrastructure. Backgrounding (`SDL_EVENT_WILL_ENTER_BACKGROUND`) and
+  imminent termination (`SDL_EVENT_TERMINATING`) additionally raise a deferred
+  autosave request: the handler only sets a flag, and the main loop writes the
+  **Resume slot** (`current.lba`, never a player's named slot) at the next
+  iteration where the engine is in a steady state -- in game, scene loaded, not
+  mid-cinematic or mid-cube-change. Android guarantees no callback before a
+  kill, so this is best-effort insurance, not a promise. `SDL_EVENT_LOW_MEMORY`
+  deliberately does **not** save (the process is being asked to shrink); it is
+  logged only. See `SOURCES/LIFECYCLE_SAVE.CPP`.
 - **Game data**: You must provide your own retail LBA2 data files.
 - **Android TV**: Touch overlay is automatically disabled when a TV device
   is detected (`android.software.leanback` feature). Use a gamepad or
