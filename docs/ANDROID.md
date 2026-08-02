@@ -170,10 +170,16 @@ by editing the `kButtons[]` table (normalised 0..1 coordinates).
   (window focus events). Surface re-creation is managed by the existing
   SDL3 infrastructure. Backgrounding (`SDL_EVENT_WILL_ENTER_BACKGROUND`) and
   imminent termination (`SDL_EVENT_TERMINATING`) additionally raise a deferred
-  autosave request: the handler only sets a flag, and the main loop writes the
-  **Resume slot** (`current.lba`, never a player's named slot) at the next
-  iteration where the engine is in a steady state -- in game, scene loaded, not
-  mid-cinematic or mid-cube-change. Android guarantees no callback before a
+  autosave request. The save runs at the first moment the engine is in a steady
+  state -- attempted immediately when the event arrives (so a modal menu or
+  dialogue, which pumps events without returning to the main loop, is still
+  covered) and retried each main-loop iteration otherwise. The target is always
+  the **Resume slot** (`current.lba`, never a player's named slot). The
+  steady-state test requires a game in progress with saving enabled, a loaded
+  scene, no cinematic, no cube change or load in flight, and the same hero
+  eligibility the player-facing save uses (alive, visible, outside the phantom
+  cube and the ending) so a death animation cannot become your Resume point.
+  Harness runs are excluded via the engine's implicit-save switch. Android guarantees no callback before a
   kill, so this is best-effort insurance, not a promise. `SDL_EVENT_LOW_MEMORY`
   deliberately does **not** save (the process is being asked to shrink); it is
   logged only. See `SOURCES/LIFECYCLE_SAVE.CPP`.
