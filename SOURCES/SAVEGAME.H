@@ -25,20 +25,19 @@ extern void Save_SetAutoDisabled(S32 disabled);
 extern S32 Save_AutoDisabled(void);
 extern void AutoSaveGame(void);
 /*--------------------------------------------------------------------------*/
-extern void CurrentSaveGame(void);
+extern S32 CurrentSaveGame(void);
 /*--------------------------------------------------------------------------*/
 /* Returns 1 when the save file was written and committed, 0 on failure.
    Callers gate their player-facing "saved" confirmation on this. On failure
-   the previous save file is left intact, except for destinations too long for
-   the atomic writer's temp name (see Save() in LIB386/SYSTEM/LOADSAVE.CPP),
-   which are written directly and logged. */
+   the previous save file is left intact. */
 extern S32 SaveGame(S32 flagmess);
+extern S32 SaveGame_IsInProgress(void);
 
-/* Delete scratch left by an interrupted save -- names matching exactly
-   "<name>.LBA.tmp.<pid>.<counter>" (SaveName_IsAtomicTemp), in both the save
-   root and save/bugs/. Player-typed names that merely contain ".LBA.tmp." are
-   real saves and are never touched. Call once at startup, before any
-   save-list scan. */
+/* Delete scratch left by an interrupted save -- names ending exactly
+   ".LBA.tmp.<pid>.<counter>" (SaveName_IsAtomicTemp), in both the save root
+   and save/bugs/. Player-typed names that merely contain ".LBA.tmp." are real
+   saves and are never touched. Call once at startup, before any save-list
+   scan. */
 extern void SaveGame_SweepStaleTemps(void);
 /*--------------------------------------------------------------------------*/
 extern void LoadGameNumCube(void);

@@ -62,39 +62,26 @@ S32 LoadSize(char *name, void *buffer, S32 size) {
 /* Interruption-safe whole-file write: temp + fsync + atomic rename
    (WriteFileAtomic), so a kill mid-save never leaves the destination
    truncated -- it holds either the old complete content or the new complete
-   content. Returns 1 on a fully-written save, 0 on failure (atomic path:
-   destination untouched).
+   content. Returns 1 on a fully-written save, 0 on failure; every failure
+   leaves the destination untouched. */
+static S32 s_saveWriteInProgress = FALSE;
 
-   Path-length exception: the atomic writer appends ".tmp.<pid>.<counter>" and
-   refuses paths whose temp name would not fit ADELINE_MAX_PATH. A destination
-   that long is still a valid path the filesystem accepts, so rather than
-   refuse to save at all it is written directly -- with a warning, because that
-   write is NOT interruption-safe (a kill mid-write can truncate the
-   destination). The threshold matches the writer exactly, so no path that
-   could have been written atomically takes this route. */
+S32 Save_IsInProgress(void) {
+    return s_saveWriteInProgress;
+}
+
 U32 Save(char *name, void *buffer, U32 size) {
-    /* ".tmp." (5) + pid (11: "-" + 10 digits) + "." (1) + counter (11) + NUL. */
-    enum { SAVE_ATOMIC_SUFFIX_MAX = 5 + 11 + 1 + 11 };
+    U32 saved;
 
-    if (strlen(name) + SAVE_ATOMIC_SUFFIX_MAX >= ADELINE_MAX_PATH) {
-        Log_Warn("save: path too long for a crash-safe write; writing '%s' directly "
-                 "(a kill mid-write can truncate it)", name);
-        S32 handle;
-        U32 written = 0;
-
-        handle = OpenWrite(name);
-        if (handle) {
-            written = Write(handle, buffer, size);
-            Close(handle);
-        }
-        if (written != size) {
-            LogPrintf("Warning: Unable to save game to file '%s'\n", name);
-            return 0;
-        }
-        return 1;
+    if (s_saveWriteInProgress) {
+        Log_Warn("save: rejected overlapping commit for '%s'", name);
+        return 0;
     }
+    s_saveWriteInProgress = TRUE;
 
-    if (!WriteFileAtomic(name, buffer, size)) {
+    saved = WriteFileAtomic(name, buffer, size);
+    s_saveWriteInProgress = FALSE;
+    if (!saved) {
         LogPrintf("Warning: Unable to save game to file '%s'\n", name);
         return 0;
     }
