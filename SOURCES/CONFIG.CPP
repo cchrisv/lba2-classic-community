@@ -19,6 +19,7 @@
 #include "IMAGE_LOAD.H"
 #include "DIRECTORIES.H"
 #include "INPUT.H"
+#include "GAMEPAD_PRESET.H"
 #include "GAMEMENU.H"
 
 #include <FILEIO/SAVEPNG.H>
@@ -463,11 +464,34 @@ void DrawOneConfigMenu(S32 n) {
     n -= MAX_INPUT;
     y = CFG_MENU_Y0 + 7 + n * 10;
 
-    GetMultiText(START_MENUS_TXT + CFG_TXT_DEFAUT + n, txt);
+    S32 boxchars;
+    if (n == 0 && s_ConfigGamepadTripleFooter) {
+        // Gamepad screen: the defaults row is the preset selector. It names
+        // the live preset (derived from the binding table) and Enter applies
+        // the built-in default. The box is sized to the wider of the two
+        // states so a Default<->Custom flip repaints cleanly.
+        char alt[100];
+        const char *fmt = GetLocalizedMenuLabel(MENU_LABEL_GAMEPAD_PRESET);
+        S32 isDefault =
+            !strcmp(GetGamepadPresetId(), GAMEPAD_PRESET_BUILTIN_DEFAULT_V1);
 
-    x0 = (S32)ModeDesiredX / 2 - (strlen(txt) * SizeChar) / 2 - 10;
+        FormatUtf8ToCp850(txt, sizeof(txt), fmt,
+                          GetLocalizedMenuLabel(isDefault
+                                                    ? MENU_LABEL_GAMEPAD_PRESET_DEFAULT
+                                                    : MENU_LABEL_GAMEPAD_PRESET_CUSTOM));
+        FormatUtf8ToCp850(alt, sizeof(alt), fmt,
+                          GetLocalizedMenuLabel(isDefault
+                                                    ? MENU_LABEL_GAMEPAD_PRESET_CUSTOM
+                                                    : MENU_LABEL_GAMEPAD_PRESET_DEFAULT));
+        boxchars = (S32)(strlen(txt) > strlen(alt) ? strlen(txt) : strlen(alt));
+    } else {
+        GetMultiText(START_MENUS_TXT + CFG_TXT_DEFAUT + n, txt);
+        boxchars = (S32)strlen(txt);
+    }
+
+    x0 = (S32)ModeDesiredX / 2 - (boxchars * SizeChar) / 2 - 10;
     y0 = y - 2;
-    x1 = (S32)ModeDesiredX / 2 + (strlen(txt) * SizeChar) / 2 + 10;
+    x1 = (S32)ModeDesiredX / 2 + (boxchars * SizeChar) / 2 + 10;
     y1 = y + 8;
 
     CopyBlock(x0, y0, x1, y1, Screen, x0, y0, Log);
@@ -1220,12 +1244,13 @@ void MenuGamepadConfig(void) {
 
                 *ptr = (U32)MyKey;
                 GetKeyText(KeyStrings[SelectConfig * 2 + SelectKey], (U32)MyKey);
+                DrawOneConfigMenu(MAX_INPUT); // preset row tracks edits live
                 WaitNoInput();
             } else {
                 switch ((SelectConfig - MAX_INPUT)) {
-                case 0: // restore defaults
+                case 0: // preset selector: apply the built-in default preset
                     memcpy(MemoGamepadKeys, GamepadKeys, sizeof(MemoGamepadKeys));
-                    memcpy(GamepadKeys, GamepadKeysDefault, sizeof(GamepadKeys));
+                    ApplyGamepadPreset(GAMEPAD_PRESET_BUILTIN_DEFAULT_V1);
                     InitGamepadKeyStrings();
                     DrawScreenConfig(1);
                     break;
@@ -1281,6 +1306,7 @@ void MenuGamepadConfig(void) {
                 GamepadKeys[SelectConfig].Key2 = 0;
             GetKeyText(KeyStrings[SelectConfig * 2 + SelectKey], 0);
             DrawStatusConfig(STATUS_MENU);
+            DrawOneConfigMenu(MAX_INPUT); // preset row tracks edits live
         }
 
         if (SelectConfig < MAX_INPUT && (MyKey == K_LEFT OR MyKey == K_RIGHT)) {
