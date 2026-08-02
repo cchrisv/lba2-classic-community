@@ -17,6 +17,7 @@ extern "C" {
 static AppFocusAudioFn s_onFocusLost = NULL;
 static AppFocusAudioFn s_onFocusGained = NULL;
 static bool s_audioPausedByFocusLoss = false;
+static AppFocusAudioFn s_resumeForFocusPause = NULL;
 
 void SetAppFocusAudioHooks(AppFocusAudioFn onFocusLost, AppFocusAudioFn onFocusGained) {
     s_onFocusLost = onFocusLost;
@@ -27,14 +28,21 @@ void AppFocusAudio_OnChange(bool gainedFocus) {
     if (gainedFocus) {
         if (s_audioPausedByFocusLoss) {
             s_audioPausedByFocusLoss = false;
-            if (s_onFocusGained)
-                s_onFocusGained();
+            if (s_resumeForFocusPause != NULL)
+                s_resumeForFocusPause();
+            s_resumeForFocusPause = NULL;
         }
     } else {
         if (!s_audioPausedByFocusLoss) {
             s_audioPausedByFocusLoss = true;
-            if (s_onFocusLost)
+            /* A resume without a matching pause can unbalance the nested
+               stream/sample pause state. Capture the paired resume callback
+               at the loss edge so late registration or replacement cannot
+               manufacture one. */
+            if (s_onFocusLost != NULL && s_onFocusGained != NULL) {
                 s_onFocusLost();
+                s_resumeForFocusPause = s_onFocusGained;
+            }
         }
     }
 }
