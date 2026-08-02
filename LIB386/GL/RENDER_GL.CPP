@@ -1536,10 +1536,49 @@ void GL_Present(const void *argbPixels, U32 pitch, U32 width, U32 height,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
 
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, pitch / 4);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, FMT_BGRA,
-                    GL_UNSIGNED_BYTE, argbPixels);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    /* GL_UNPACK_ROW_LENGTH is GL / GLES 3.0+ and is absent from CORE GLES 2.0,
+       the profile the Android build targets. (GL_EXT_unpack_subimage exposes the
+       same value as GL_UNPACK_ROW_LENGTH_EXT, but that needs gl2ext.h plus a
+       runtime extension check; a repack is portable and needs neither.)
+
+       Upload the tight case directly, and repack a padded framebuffer into a
+       scratch buffer rather than issuing one glTexSubImage2D per row (1080 calls
+       a frame). The scratch buffer is process-lifetime and not thread-safe --
+       adequate because the only present path is the single render thread and
+       currently always passes a tightly packed framebuffer, so the repack is
+       dormant; give it renderer-owned lifetime if that ever stops being true. */
+    const int tightPitch = (int)width * 4;
+    if (pitch == tightPitch) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, FMT_BGRA,
+                        GL_UNSIGNED_BYTE, argbPixels);
+    } else {
+        static unsigned char *s_packBuffer = NULL;
+        static size_t s_packBufferSize = 0;
+        const size_t needed = (size_t)tightPitch * (size_t)height;
+
+        if (s_packBufferSize < needed) {
+            unsigned char *grown = (unsigned char *)realloc(s_packBuffer, needed);
+            if (grown == NULL) {
+                /* Out of memory for the repack: fall back to per-row uploads
+                   rather than dropping the overlay entirely. */
+                for (int y = 0; y < (int)height; y++) {
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, width, 1, FMT_BGRA, GL_UNSIGNED_BYTE,
+                                    (const unsigned char *)argbPixels + (size_t)y * (size_t)pitch);
+                }
+                goto uploaded;
+            }
+            s_packBuffer = grown;
+            s_packBufferSize = needed;
+        }
+        for (int y = 0; y < (int)height; y++) {
+            memcpy(s_packBuffer + (size_t)y * (size_t)tightPitch,
+                   (const unsigned char *)argbPixels + (size_t)y * (size_t)pitch,
+                   (size_t)tightPitch);
+        }
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, FMT_BGRA,
+                        GL_UNSIGNED_BYTE, s_packBuffer);
+    }
+uploaded:
 
     /* Enable alpha blending so palette index 0 (alpha=0) is transparent,
        letting the 3D scene (or black background) show through underneath. */
