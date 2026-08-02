@@ -133,7 +133,11 @@ extern void WaitInput(void);
 //-------------------------------------------------------------------------
 extern void ReadGamepadConfig(void);
 //-------------------------------------------------------------------------
-extern void WriteGamepadConfig(void);
+extern S32 WriteGamepadConfig(void);
+//-------------------------------------------------------------------------
+extern const char *GetGamepadPresetId(void);
+//-------------------------------------------------------------------------
+extern S32 ApplyGamepadPreset(const char *presetId);
 //-------------------------------------------------------------------------
 
 #endif // INPUT_H
