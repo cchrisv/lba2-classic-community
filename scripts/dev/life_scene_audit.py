@@ -414,11 +414,26 @@ def decode_instruction(data, scene, actor, offset, live_switch):
         raise life_error(scene, actor, offset, "no operand form for %s" % name)
 
     if opcode == 118:
-        # COMMON.H names this byte, but DoLife has no LM_END_SWITCH case. It
-        # must not be treated as a scope close merely because the source names
-        # it that way; doing so would invent VM behaviour.
-        raise life_error(scene, actor, offset,
-                         "LM_END_SWITCH has no DoLife interpreter case; unsupported semantic opcode")
+        # COMMON.H names this byte, but DoLife has no LM_END_SWITCH case, and it
+        # must not be treated as a scope close merely because the source names it
+        # that way -- that would invent VM behaviour.
+        #
+        # What the VM does with it is nonetheless decidable, and it is nothing.
+        # DoLife is `while (flag != -1) { switch (*PtrPrg++) { ... } }`
+        # (GERELIFE.CPP:789-2518) and that switch carries NO `default:` label
+        # anywhere in its body. The opcode byte is consumed by the switch
+        # *expression*, so a value matching no case skips the body entirely and
+        # the loop decodes the following byte: one byte, no state change, linear
+        # continuation. That is C++ switch semantics over a confirmed-absent
+        # default, not an assumption about intent.
+        #
+        # Modelling it so is strictly more faithful than failing closed, because
+        # it is what the shipped interpreter executes. The name's implied
+        # scope-close is deliberately NOT modelled: ExeSwitch is a single
+        # per-actor slot with no stack and no scope (GERELIFE.CPP:1178-1201), so
+        # this byte leaves the live switch exactly as it was, and no consumer may
+        # read it as ending one.
+        pass
     if terminal:
         outgoing_switch = None
     return {"start": offset, "end": pc, "name": name, "opcode": opcode,
@@ -737,7 +752,7 @@ def markdown_report(path, facts, events, gaps, mismatches):
                   "- Reachability model: every actor starts at offset 0; the worklist follows sequential fallthrough, signed conditional/unconditional branches, and `LM_SET_COMPORTEMENT{,_OBJ}` offsets. `LM_SUICIDE`, `LM_GAME_OVER`, `LM_THE_END`, and `LM_BRUTAL_EXIT` are terminals because their `DoLife` handlers set `flag = -1`; unentered trailing bytes are not interpreted as Life instructions.",
                   "- Scene-level behaviour entries: `LM_SET_COMPORTEMENT` writes the owning actor and `LM_SET_COMPORTEMENT_OBJ` writes `ListObjet[num].OffsetLife` (`GERELIFE.CPP:988-1000`); a target that overlaps a decoded instruction operand is rejected, while a target after a terminal is decoded as a separately entered block.",
                   "- Saved behaviour boundary: SAVE/RESTORE{,_OBJ} copy an actor's `OffsetLife`/`MemoComportement` (`GERELIFE.CPP:1985-2007`) within a fresh/direct-entry traversal. `SAVEGAME.CPP` restores `OffsetLife` and `ExeSwitch` from persisted data, which is an explicitly separate external-entry boundary rather than a guessed static entry set.",
-                  "- `LM_END_SWITCH` is named in `COMMON.H` but has no `DoLife` interpreter case. A reachable 118 is therefore a root unsupported-semantic gap; the scanner does not invent a state-clear action.",
+                  "- `LM_END_SWITCH` (118) is named in `COMMON.H` but has no `DoLife` interpreter case, and `DoLife`'s `switch (*PtrPrg++)` carries no `default:` label anywhere in its body (`GERELIFE.CPP:789-2518`). A value matching no case therefore consumes exactly the opcode byte, executes nothing, and the enclosing `while (flag != -1)` decodes the next byte: a one-byte no-op with linear continuation. The scanner models that, because it is what the shipped interpreter executes. It does NOT model the name's implied scope-close -- `ExeSwitch` is a single per-actor slot with no stack and no scope (`GERELIFE.CPP:1178-1201`), so the byte leaves the live switch untouched.",
                   "- C_DISCRET is value 3 (`SOURCES/COMMON.H`); `LF_CONE_VIEW` with subject actor 0 is recorded because `DoFuncLife()` branches on the hero behaviour."])
     return "\n".join(lines) + "\n"
 
@@ -767,13 +782,47 @@ def selftest():
             # The IF target lands at byte 7, the value operand of LM 30.
             ("branch into operand", bytes([12, 20, 0, 3, 7, 0, 30, 2, 0])),
             ("CASE without live switch", bytes([115, 5, 0, 0, 0, 0])),
-            ("unsupported LM_END_SWITCH", bytes([118, 0])),
     ):
         try:
             decode_life(malformed, 0, 0)
             raise AssertionError("%s was accepted" % name)
         except ParseError:
             pass
+
+    # 118 has no DoLife case and DoLife's switch has no default, so the VM
+    # consumes the byte, does nothing, and decodes the next one: two
+    # instructions here (the no-op and the terminal), no gap, no unentered byte.
+    endswitch = decode_life(bytes([118, 0]), 0, 0)
+    assert endswitch["instructions"] == 2, endswitch["instructions"]
+    assert endswitch["unentered_bytes"] == 0, endswitch["unentered_bytes"]
+
+    # It must not be read as closing a switch scope: a CASE reached with no live
+    # LM_SWITCH is still rejected even when a 118 precedes it.
+    try:
+        decode_life(bytes([118, 115, 5, 0, 0, 0, 0]), 0, 0)
+        raise AssertionError("CASE after a bare 118 was accepted without a live switch")
+    except ParseError:
+        pass
+
+    # ...and it must not clear one either: ExeSwitch is untouched by this byte,
+    # so a CASE still resolves against the switch opened before it. Decoding the
+    # same script without the 118 must give the identical live-switch identity --
+    # which is what fails if 118 ever starts clearing outgoing_switch.
+    # Decoding at all is already the proof: were 118 to clear the live switch,
+    # the CASE behind it would have none and this would raise. Comparing the
+    # emitted LF events additionally pins that the CASE resolved against the
+    # SAME switch expression, not merely against some switch.
+    # LM_SWITCH(113) + LF_COMPORTEMENT_HERO(20), the byte under test, then a
+    # CASE whose else-branch lands on the terminal.
+    with_118 = decode_life(bytes([113, 20, 118, 115, 8, 0, 0, 3, 0]), 0, 0)
+    without_118 = decode_life(bytes([113, 20, 115, 7, 0, 0, 3, 0]), 0, 0)
+    assert with_118["instructions"] == without_118["instructions"] + 1, (
+        with_118["instructions"], without_118["instructions"])
+    # Same switch expression drives the CASE in both: identical event kinds and
+    # conditions, differing only by the one byte's worth of offset shift.
+    assert ([(e["kind"], e["condition"], e["context"]) for e in with_118["events"]]
+            == [(e["kind"], e["condition"], e["context"]) for e in without_118["events"]]), (
+        with_118["events"], without_118["events"])
 
     # A terminal stops this invocation. An unentered trailing byte is neither
     # a missing terminal nor a raw opcode to inventory.
@@ -856,7 +905,7 @@ def selftest():
     first = decode_life(branches, 0, 0)
     second = decode_life(branches, 0, 0)
     assert first == second
-    print("PASS: reachability worklist, LM/LF boundary, signed branch, local/cross-actor boundary targets, source terminals/unentered handling, SAVE/RESTORE_OBJ operands, full switch identity, unsupported 118, saved-state boundary, truncation, deterministic decode")
+    print("PASS: reachability worklist, LM/LF boundary, signed branch, local/cross-actor boundary targets, source terminals/unentered handling, SAVE/RESTORE_OBJ operands, full switch identity, 118 no-op preserving the live switch, saved-state boundary, truncation, deterministic decode")
 
 
 def main(argv):
