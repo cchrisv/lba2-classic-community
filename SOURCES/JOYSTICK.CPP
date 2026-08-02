@@ -1,5 +1,7 @@
 #include "C_EXTERN.H"
 
+#include "TOUCH_INPUT.H"
+
 #include <SYSTEM/KEYBOARD.H>
 #include <SYSTEM/KEYBOARD_KEYS.H>
 #include <SYSTEM/LOG.H>
@@ -139,6 +141,10 @@ void HandleEventsJoystick(const void *event) {
                 s_gamepad = pad;
                 s_gamepadId = ev->gdevice.which;
                 Log_Info("Gamepad connected: %s", SDL_GetGamepadName(pad));
+                /* Modal sub-loops (menus, dialogue) pump events without
+                   reaching MainLoop, so the overlay follows the device here
+                   rather than waiting for the next outer iteration. */
+                TouchOverlay_UpdateForGamepad();
             }
         }
         break;
@@ -156,6 +162,7 @@ void HandleEventsJoystick(const void *event) {
             OpenFirstAvailableGamepad();
             if (s_gamepad != NULL)
                 Log_Info("Gamepad connected: %s", SDL_GetGamepadName(s_gamepad));
+            TouchOverlay_UpdateForGamepad();
         }
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
