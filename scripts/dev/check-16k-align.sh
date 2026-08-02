@@ -36,7 +36,12 @@ trap 'rm -rf "$tmp"' EXIT
 
 # 1+2. Per-.so: stored uncompressed, and every LOAD segment >= 16 KB aligned.
 echo "== native libraries =="
-mapfile -t solist < <(unzip -Z1 "$APK" 'lib/*/*.so' 2>/dev/null)
+# Portable list build: mapfile is a bash 4 builtin, and macOS ships bash 3.2,
+# where the script would abort here with "mapfile: command not found".
+solist=()
+while IFS= read -r entry; do
+    [ -n "$entry" ] && solist+=("$entry")
+done < <(unzip -Z1 "$APK" 'lib/*/*.so' 2>/dev/null)
 [ "${#solist[@]}" -gt 0 ] || { echo "  FAIL: no lib/*/*.so entries in APK" >&2; exit 1; }
 
 for entry in "${solist[@]}"; do
