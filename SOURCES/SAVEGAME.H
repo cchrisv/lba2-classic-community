@@ -34,8 +34,10 @@ extern void CurrentSaveGame(void);
    which are written directly and logged. */
 extern S32 SaveGame(S32 flagmess);
 
-/* Delete stale atomic-write temp files (*.LBA.tmp.*) left in the save
-   directory by a kill/power loss mid-save. Call once at startup, before any
+/* Delete scratch left by an interrupted save -- names matching exactly
+   "<name>.LBA.tmp.<pid>.<counter>" (SaveName_IsAtomicTemp), in both the save
+   root and save/bugs/. Player-typed names that merely contain ".LBA.tmp." are
+   real saves and are never touched. Call once at startup, before any
    save-list scan. */
 extern void SaveGame_SweepStaleTemps(void);
 /*--------------------------------------------------------------------------*/

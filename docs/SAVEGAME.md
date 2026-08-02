@@ -63,7 +63,7 @@ Interrupted saves can leave `<name>.LBA.tmp.<pid>.<counter>` scratch files. File
 
 `SaveGame_SweepStaleTemps()` runs at startup over both the save root and `save/bugs/`.
 
-**One exception to crash-safety:** a destination longer than `ADELINE_MAX_PATH` minus the temp suffix (28 chars worst case) cannot be written atomically. Rather than refuse a path the filesystem accepts, `Save()` writes it directly and logs a warning; such a write is not interruption-safe.
+**One exception to crash-safety:** a destination whose atomic temp name (`.tmp.<pid>.<counter>`, 28 characters worst case) would not fit `ADELINE_MAX_PATH` cannot be written atomically — with the current 256-byte limit that means names of 228 characters or more. Rather than refuse a path the filesystem accepts, `Save()` writes it directly and logs a warning; such a write is not interruption-safe. The threshold is exact, so nothing that could have been written atomically takes this route.
 
 Order in [SOURCES/SAVEGAME.CPP](../SOURCES/SAVEGAME.CPP) (retail path):
 
