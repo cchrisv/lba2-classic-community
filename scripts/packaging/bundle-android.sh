@@ -37,6 +37,7 @@ while [[ $# -gt 0 ]]; do
         --sdl3-lib) SDL3_LIB="$2"; shift 2 ;;
         --cxx-shared-lib) CXX_SHARED_LIB="$2"; shift 2 ;;
         --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
+        --debuggable) DEBUGGABLE=1; shift ;;
         -h|--help)
             sed -n '/^# Usage:/,/^set -e/p' "$0" | sed 's/^# \?//' | head -n -1
             exit 0
@@ -155,6 +156,16 @@ cat > "$STAGING/res/values/strings.xml" <<EOF
 EOF
 
 cp "$REPO_ROOT/packaging/android/AndroidManifest.xml" "$STAGING/AndroidManifest.xml"
+
+# --debuggable: dev/test builds only. Marks the app android:debuggable so the
+# LBA2Activity harness bridge (docs/ANDROID.md "Scripted runs") accepts intent
+# extras and `adb run-as` can reach app storage. Release builds omit it, which
+# is what keeps the exported activity's argument injection closed there.
+if [[ "${DEBUGGABLE:-0}" == "1" ]]; then
+    sed -i.bak 's/<application /<application android:debuggable="true" /' \
+        "$STAGING/AndroidManifest.xml" && rm -f "$STAGING/AndroidManifest.xml.bak"
+    echo "[bundle-android] debuggable build (harness bridge enabled)"
+fi
 
 # 3. Compile SDL Java sources (plus helpers from packaging/android/java/) into classes.dex
 echo "[bundle-android] compiling Java to DEX..."
