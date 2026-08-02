@@ -220,7 +220,8 @@ void ApplyVirtualKeys(void) {
 
 void TouchOverlay_Init(void) {
 #ifdef __ANDROID__
-    if (IsAndroidTVDevice()) {
+    s_isTvDevice = IsAndroidTVDevice() ? 1 : 0;
+    if (s_isTvDevice) {
         LogPrintf("TouchOverlay: Android TV detected, overlay disabled "
                   "(use gamepad/remote)\n");
         s_active = 0;
@@ -257,6 +258,10 @@ S32 TouchOverlay_IsActive(void) {
 
    Called once per frame; cheap (a pointer test inside JoystickIsPresent). */
 static S32 s_manualOverride = 0;
+/* TV detection is a JNI round-trip (object + method + string work), far too
+   expensive per frame; it cannot change during a run, so it is sampled once at
+   init. */
+static S32 s_isTvDevice = 0;
 
 void TouchOverlay_NoteManualToggle(void) {
     s_manualOverride = 1;
@@ -266,7 +271,7 @@ void TouchOverlay_UpdateForGamepad(void) {
 #ifdef __ANDROID__
     if (s_manualOverride)
         return;
-    if (IsAndroidTVDevice())
+    if (s_isTvDevice)
         return; /* already disabled at init; nothing to follow */
 
     const S32 wantActive = JoystickIsPresent() ? 0 : 1;
