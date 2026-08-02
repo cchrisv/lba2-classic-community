@@ -990,5 +990,7 @@ S32 GetDataSample(U32 sample, S32 index) {
 void SfxLogEnable(int enable) { (void)enable; }
 int SfxLogIsEnabled(void) { return 0; }
 S32 GetSamplesPausedCount(void) { return 0; }
+U32 GetAudioUnderrunCount(void) { return 0; }
+void ResetAudioUnderrunCount(void) {}
 
 // ████████████████████████████████████████████████████████████████████████████

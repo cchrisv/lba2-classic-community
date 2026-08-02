@@ -166,6 +166,13 @@ int SfxLogIsEnabled(void);
 //--------------------------------------------------------------------------
 S32 GetSamplesPausedCount(void);
 
+//	GetAudioUnderrunCount :		device-service starvation events since init/reset.
+//	An underrun is counted when the mixer callback is serviced so late (gap over
+//	~3 mix-chunk durations while unpaused) that an audible dropout is likely.
+//	Zero on backends without a live device (NULL) or without the probe (MILES).
+U32 GetAudioUnderrunCount(void);
+void ResetAudioUnderrunCount(void);
+
 //--------------------------------------------------------------------------
 #ifdef __cplusplus
 }

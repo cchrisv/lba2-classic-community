@@ -50,6 +50,8 @@ U32 IsSamplePlaying(U32 sample) { return FALSE; }
 void SfxLogEnable(int enable) { (void)enable; }
 int SfxLogIsEnabled(void) { return 0; }
 S32 GetSamplesPausedCount(void) { return 0; }
+U32 GetAudioUnderrunCount(void) { return 0; }
+void ResetAudioUnderrunCount(void) {}
 
 // === STREAM ==================================================================
 S32 streamVolume = 0;

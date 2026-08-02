@@ -200,6 +200,39 @@ static int AtomicRename(const char *tmp, const char *dst) {
 #endif
 }
 
+/* Durability of the rename itself: POSIX makes rename atomic against crashes,
+   but the new directory entry only survives power loss once the containing
+   directory's metadata is flushed. Best-effort -- filesystems that cannot
+   fsync a directory (some network mounts) still get atomic visibility, so a
+   failure here never fails the commit. Windows requests the equivalent via
+   MOVEFILE_WRITE_THROUGH in AtomicRename. */
+static void AtomicSyncParentDir(const char *finalPath) {
+#ifndef _WIN32
+    char dirPath[ADELINE_MAX_PATH];
+    const char *slash = strrchr(finalPath, '/');
+    size_t dirLen;
+
+    if (slash == NULL) {
+        dirPath[0] = '.'; /* relative path: the working directory holds it */
+        dirLen = 1;
+    } else {
+        dirLen = (slash == finalPath) ? 1 : (size_t)(slash - finalPath);
+        if (dirLen >= sizeof(dirPath))
+            return;
+        memcpy(dirPath, finalPath, dirLen);
+    }
+    dirPath[dirLen] = '\0';
+
+    const int dirFd = open(dirPath, O_RDONLY);
+    if (dirFd == -1)
+        return;
+    (void)fsync(dirFd);
+    (void)close(dirFd);
+#else
+    (void)finalPath;
+#endif
+}
+
 static int AtomicGetPid(void) {
 #ifdef _WIN32
     return (int)_getpid();
@@ -275,6 +308,8 @@ S32 CommitWriteAtomic(S32 handle) {
         return 0;
     }
 
+    AtomicSyncParentDir(s_atomicWriteSlots[slot].finalPath);
+
     s_atomicWriteSlots[slot].handle = 0;
     return 1;
 }
@@ -332,34 +367,7 @@ S32 CommitFileAtomic(const char *tempPath, const char *finalPath) {
         return 0;
     }
 
-#ifndef _WIN32
-    /* Durability of the rename itself: fsync the containing directory so the
-       new directory entry survives power loss, not just process death. POSIX
-       makes the rename atomic against crashes but only durable once the
-       directory metadata is flushed. Best-effort -- a filesystem that cannot
-       fsync a directory (some network mounts) still gets the atomic-visibility
-       guarantee, so failure here does not fail the commit. (On Windows,
-       MOVEFILE_WRITE_THROUGH in AtomicRename requests the equivalent flush.) */
-    {
-        char dirPath[ADELINE_MAX_PATH];
-        const char *slash = strrchr(finalPath, '/');
-#ifdef _WIN32
-        const char *bslash = strrchr(finalPath, '\\');
-        if (bslash > slash)
-            slash = bslash;
-#endif
-        if (slash != NULL && (size_t)(slash - finalPath) < sizeof(dirPath)) {
-            const size_t dirLen = (slash == finalPath) ? 1 : (size_t)(slash - finalPath);
-            memcpy(dirPath, finalPath, dirLen);
-            dirPath[dirLen] = '\0';
-            const int dirFd = open(dirPath, O_RDONLY);
-            if (dirFd != -1) {
-                (void)fsync(dirFd);
-                (void)close(dirFd);
-            }
-        }
-    }
-#endif
+    AtomicSyncParentDir(finalPath);
 
     return 1;
 }

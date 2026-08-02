@@ -15,7 +15,8 @@ extern "C" {
 enum {
     PERFTRACE_PHASE_SCENE = 0,
     PERFTRACE_PHASE_PRESENT = 1,
-    PERFTRACE_PHASE_COUNT = 2
+    PERFTRACE_PHASE_SIM = 2, /* simulation sub-steps (accumulated across a frame's N sub-steps) */
+    PERFTRACE_PHASE_COUNT = 3
 };
 
 void Perftrace_Init(void);

@@ -7,6 +7,7 @@
 #include "RES_MENU.H"
 #include "RES_SWITCH.H" /* Res_Switch (apply on cycle) */
 #include "SAVENAME_VALIDATION.H"
+#include "SAVE_NAMES.H"
 #include "CONSOLE/CONSOLE.H"
 #include "MESSAGE.H"
 #include "IMAGE_LOAD.H"
@@ -733,16 +734,6 @@ int my_sort_function(const void *a, const void *b) {
 
 /*──────────────────────────────────────────────────────────────────────────*/
 
-/* True when a directory-entry name ends with ".LBA" (case-insensitive). The
-   save-slot scans must match by suffix, not substring: an atomic-write temp
-   left by a kill mid-save is named "<name>.LBA.tmp.<pid>.<n>", which contains
-   ".LBA" but is not a save file, and listing it as one hands garbage to the
-   slot reader. */
-static bool NameEndsWithLba(const char *name) {
-    size_t len = strlen(name);
-    return (len >= 4) && (strcasecmp(name + len - 4, ".LBA") == 0);
-}
-
 S32 PlayerGameList(char **ptrlistname, char *listname, S32 flagnew) {
     struct dirent *file;
     DIR *dir;
@@ -757,7 +748,7 @@ S32 PlayerGameList(char **ptrlistname, char *listname, S32 flagnew) {
     dir = opendir(pathname);
     if (dir != NULL) {
         while ((file = readdir(dir)) != NULL) {
-            if (NameEndsWithLba(file->d_name)) {
+            if (SaveName_IsSaveFile(file->d_name)) {
                 GetSavePath(pathname, ADELINE_MAX_PATH, file->d_name);
 
                 struct stat st;
@@ -828,7 +819,7 @@ S32 BugGameList(char **ptrlistname, char *listname) {
     dir = opendir(pathname);
     if (dir != NULL) {
         while ((file = readdir(dir)) != NULL) {
-            if (NameEndsWithLba(file->d_name)) {
+            if (SaveName_IsSaveFile(file->d_name)) {
                 GetBugPath(pathname, ADELINE_MAX_PATH, file->d_name);
 
                 struct stat st;
@@ -877,7 +868,7 @@ S32 FindBugFile(const char *bugname) {
     dir = opendir(pathname);
     if (dir != NULL) {
         while ((file = readdir(dir)) != NULL) {
-            if (NameEndsWithLba(file->d_name)) {
+            if (SaveName_IsSaveFile(file->d_name)) {
                 GetBugPath(pathname, ADELINE_MAX_PATH, file->d_name);
 
                 struct stat st;
@@ -925,7 +916,7 @@ S32 FindPlayerFile() {
     dir = opendir(pathname);
     if (dir != NULL) {
         while ((file = readdir(dir)) != NULL) {
-            if (NameEndsWithLba(file->d_name)) {
+            if (SaveName_IsSaveFile(file->d_name)) {
                 GetSavePath(pathname, ADELINE_MAX_PATH, file->d_name);
 
                 struct stat st;

@@ -27,9 +27,11 @@ extern void AutoSaveGame(void);
 /*--------------------------------------------------------------------------*/
 extern void CurrentSaveGame(void);
 /*--------------------------------------------------------------------------*/
-/* Returns 1 when the save file was written and committed, 0 on failure (the
-   previous save file, if any, is left intact). Callers gate their player-facing
-   "saved" confirmation on this. */
+/* Returns 1 when the save file was written and committed, 0 on failure.
+   Callers gate their player-facing "saved" confirmation on this. On failure
+   the previous save file is left intact, except for destinations too long for
+   the atomic writer's temp name (see Save() in LIB386/SYSTEM/LOADSAVE.CPP),
+   which are written directly and logged. */
 extern S32 SaveGame(S32 flagmess);
 
 /* Delete stale atomic-write temp files (*.LBA.tmp.*) left in the save

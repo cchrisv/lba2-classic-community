@@ -61,15 +61,20 @@ S32 LoadSize(char *name, void *buffer, S32 size) {
 /* Interruption-safe whole-file write: temp + fsync + atomic rename
    (WriteFileAtomic), so a kill mid-save never leaves the destination
    truncated -- it holds either the old complete content or the new complete
-   content. Near the path-length limit the temp suffix ".tmp.<pid>.<n>" cannot
-   fit the atomic writer's path buffer; fall back to a direct write there
-   rather than failing a path the filesystem itself accepts. Returns 1 on a
-   fully-written save, 0 on failure (atomic path: destination untouched). */
+   content. Returns 1 on a fully-written save, 0 on failure (atomic path:
+   destination untouched).
+
+   Path-length exception: the atomic writer appends ".tmp.<pid>.<counter>",
+   worst case 5 + 11 + 1 + 11 = 28 characters, and refuses paths whose temp
+   name would not fit ADELINE_MAX_PATH. A destination that long is still a
+   valid path the filesystem accepts, so rather than refuse to save at all it
+   is written directly -- with a warning, because that write is NOT
+   interruption-safe (a kill mid-write can truncate the destination). */
 U32 Save(char *name, void *buffer, U32 size) {
-    /* Headroom for ".tmp." + pid + "." + counter appended by the atomic writer. */
-    enum { SAVE_ATOMIC_SUFFIX_HEADROOM = 24 };
+    enum { SAVE_ATOMIC_SUFFIX_HEADROOM = 32 }; /* 28 worst case, rounded up */
 
     if (strlen(name) + SAVE_ATOMIC_SUFFIX_HEADROOM >= ADELINE_MAX_PATH) {
+        LogPrintf("Warning: path too long for a crash-safe save; writing '%s' directly\n", name);
         S32 handle;
         U32 written = 0;
 

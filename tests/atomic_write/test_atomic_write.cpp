@@ -274,7 +274,10 @@ int main() {
         CHECK(CountTempFiles() == 0);
     }
 
+#ifndef _WIN32
     // ── Test 12: near-limit path falls back to a direct write and succeeds ──
+    // POSIX only: a 244-char relative name plus CTest's working directory can
+    // exceed Windows MAX_PATH, and the host tests run under MSYS2 there.
     // The atomic writer needs headroom for ".tmp.<pid>.<n>"; a destination
     // whose length the filesystem accepts but the temp suffix would overflow
     // must still save (via the direct-write fallback), not fail.
@@ -286,6 +289,7 @@ int main() {
         CHECK(ReadRaw(longName.c_str()) == data);
         std::remove(longName.c_str());
     }
+#endif
 
 #ifndef _WIN32
     // ── Test 13: failed Save() leaves an existing destination intact ────────

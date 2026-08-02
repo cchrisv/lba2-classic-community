@@ -188,3 +188,14 @@ enum entry, and the dump format auto-includes the new column.
 - [CONSOLE.md](CONSOLE.md) — verb registration mechanics.
 - [CONTROL.md](CONTROL.md) — `--exec` for headless captures.
 - `SOURCES/PERFTRACE.{H,CPP}` — source of truth.
+
+## sim phase and audio underruns
+
+`sim_us` (third phase) accumulates the frame's simulation sub-steps: with the
+fixed-timestep throttle on, a frame's N sub-steps sum into one per-frame value,
+so the column is comparable at any sub-step count. The dump header and
+`perftrace status` also carry `audio_underruns` — device-service starvation
+events counted in the SDL sample backend (callback gap over ~3 mix-chunk
+durations while unpaused; `GetAudioUnderrunCount` in the AIL SAMPLE.H contract,
+also shown by `audio global status`). Together these give the AT-1 gates
+(uncapped p99 service time, zero underruns) first-class columns.
