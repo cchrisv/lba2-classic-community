@@ -155,6 +155,9 @@ static S32 ConfigScrollFollow(void) {
 
 // new colors (Artist's colors !)
 #define COUL_TXT (12 * 16 + 11)
+/* DESIGN.md §2 `text.dim`. The one colour role the design system names that had
+   no implementation here: "Disabled, secondary, unbound-key placeholder". */
+#define COUL_DIM (12 * 16 + 6)
 #define COUL_CADRE (2 * 16 + 13)
 #define COUL_STATUS (2 * 16 + 13)
 #define COUL_ERROR (4 * 16 + 10)
@@ -405,6 +408,48 @@ void InitKeyStrings(void) {
 }
 
 //▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+/* Set the ink for a key cell about to be drawn (DESIGN.md §2).
+ *
+ * An unbound binding is a state the player needs to read at a glance. Drawn in
+ * the same ink as a real binding, a screen of 36 rows reads as uniformly
+ * populated and the empty slots have to be hunted for.
+ *
+ * Two deliberate details:
+ *   - the FOCUSED cell is never dimmed. §2 allows exactly one focus accent, and
+ *     dimming it would remove the only thing telling the player where they are.
+ *   - "unbound" is read from DefKeys, not by sniffing the placeholder string.
+ *     That is the authoritative source (GetKeyText emits KEY_STRING_EMPTY
+ *     exactly when the scancode is 0), and it also leaves the rebind blink --
+ *     which overwrites KeyStrings with spaces -- alone.
+ */
+static void CoulKeyCell(S32 n, S32 slot) {
+    /* DrawOneConfig is shared by the keyboard and gamepad screens, and they have
+       separate binding tables. Reading DefKeys unconditionally made a gamepad
+       cell's colour follow the KEYBOARD binding of the same action -- a real
+       gamepad bind shown dim, or an unbound one shown solid. */
+    const T_DEF_KEY *keys = s_ConfigGamepadTripleFooter ? GamepadKeys : DefKeys;
+    const U32 scan = (slot == 0) ? keys[n].Key1 : keys[n].Key2;
+
+    /* The focused cell already carries the accent its own branch set. */
+    if (n == SelectConfig AND SelectKey == slot)
+        return;
+
+    /* Set the colour for EVERY cell, never only when dimming. CoulText is
+       global: leaving a bound cell to inherit meant an unbound Key 1 dimmed the
+       bound Key 2 beside it, since nothing between them reset the ink. */
+    /* Braces are load-bearing: CoulText is a brace-block macro
+       (LIB386/H/SVGA/AFFSTR.H:27), so an unbraced arm expands to `{...};` and
+       the stray semicolon detaches the following else. */
+    if (scan == 0) {
+        CoulText(COUL_DIM, -1);
+    } else if (n == SelectConfig) {
+        CoulText(COUL_CONFIG, -1);
+    } else {
+        CoulText(COUL_TXT, -1);
+    }
+}
+
+//▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 void DrawOneConfig(S32 n) {
     char string[100];
     /* Position by window row, not list index. Rows outside the window are not
@@ -478,6 +523,7 @@ void DrawOneConfig(S32 n) {
     RestoreAngles(x0, y0, x1, y1);
     BoxStaticAdd(x0, y0, x1, y1);
 
+    CoulKeyCell(n, 0);
     GraphPrintf(FALSE, x, y, KeyStrings[n * 2]);
 
     // Key 2
@@ -512,6 +558,7 @@ void DrawOneConfig(S32 n) {
     RestoreAngles(x0, y0, x1, y1);
     BoxStaticAdd(x0, y0, x1, y1);
 
+    CoulKeyCell(n, 1);
     GraphPrintf(FALSE, x, y, KeyStrings[n * 2 + 1]);
 }
 

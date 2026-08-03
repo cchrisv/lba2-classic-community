@@ -1,4 +1,5 @@
 #include "C_EXTERN.H"
+#include "INPUT_INTENT.H"
 
 #include "DEMO_SEED.H"
 #include "SAVEGAME.H"
@@ -1188,6 +1189,10 @@ void ChangeCube() {
     // Demo_RngSeed swaps the source to NewCube while DemoSlide -- canonical per
     // cube, deterministic on every host. Normal play unchanged. See issue #176.
     srand(Demo_RngSeed(DemoSlide, TimerRefHR, NewCube));
+
+    /* Per-scene refusal counter only; ownership deliberately survives a cube
+       change, which is what §3's corpus evidence requires. */
+    Intent_SceneChanged();
 
     if (FlagChgCube)
         SaveTimer();

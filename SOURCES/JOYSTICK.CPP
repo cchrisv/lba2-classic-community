@@ -40,6 +40,12 @@ static StickDir s_prevRightDir = DIR_NEUTRAL;
 // JoystickGetRightStick for the analog camera. 0,0 when no pad is open.
 static S16 s_rstickX = 0;
 static S16 s_rstickY = 0;
+/* Left stick, cached raw alongside the right. The left stick is otherwise
+   converted straight to 8-way digital directions for bindings, which discards
+   the magnitude -- and magnitude is exactly what the P2 intent layer needs to
+   tell a walk from a run (research/P2-behaviour-lease-design-v2.md §6.1). */
+static S16 s_lstickX = 0;
+static S16 s_lstickY = 0;
 
 //***************************************************************************
 S32 JoystickDeadzone = 8000;
@@ -288,6 +294,8 @@ void UpdateJoystick(void) {
     s_firstPressedThisFrame = 0;
     s_rstickX = 0;
     s_rstickY = 0;
+    s_lstickX = 0;
+    s_lstickY = 0;
 
     if (s_gamepad == NULL) {
         return;
@@ -336,6 +344,10 @@ void UpdateJoystick(void) {
     // Cache the raw right stick for the analog camera (EXTFUNC reads it).
     s_rstickX = rx;
     s_rstickY = ry;
+
+    // Cache the raw left stick for the movement-intent layer.
+    s_lstickX = lx;
+    s_lstickY = ly;
 
     ApplyStickDirection(lx, ly, K_GAMEPAD_LSTICK_LEFT, K_GAMEPAD_LSTICK_RIGHT,
                         K_GAMEPAD_LSTICK_UP, K_GAMEPAD_LSTICK_DOWN,
@@ -417,6 +429,17 @@ void JoystickGetRightStick(S16 *x, S16 *y) {
         *x = s_rstickX;
     if (y != NULL)
         *y = s_rstickY;
+}
+
+//***************************************************************************
+// Raw left-stick axes (SDL units, -32767..32767) from the last poll. 0,0 when
+// no pad is open. The movement-intent layer reads these for magnitude; the
+// bindings still see the stick as 8-way digital, so the two uses do not fight.
+void JoystickGetLeftStick(S16 *x, S16 *y) {
+    if (x != NULL)
+        *x = s_lstickX;
+    if (y != NULL)
+        *y = s_lstickY;
 }
 
 //***************************************************************************

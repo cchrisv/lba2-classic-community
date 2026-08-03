@@ -1,4 +1,5 @@
 #include "C_EXTERN.H"
+#include "INPUT_INTENT.H"
 #include "LIFECYCLE_SAVE.H"
 #include "IMAGE_LOAD.H"
 
@@ -679,6 +680,15 @@ void InitGame(int argc) {
     FlagWater = FALSE;
     NumObjFollow = NUM_PERSO;
     SaveComportement = Comportement = C_NORMAL;
+    /* A NEW game makes any previous script's claim meaningless -- but InitGame
+       is also the load entry (`argc == -1` below sets FlagLoadGame and calls
+       LoadGameNumCube), so this must not fire there. Clearing on load would
+       reintroduce the partial, path-dependent load reset that was withdrawn:
+       an ordinary save load would clear ownership while RestartValidePos would
+       not. Load behaviour is fail-open by omission and documented as such
+       (research/P2-behaviour-lease-design-v2.md §6.2), not by a reset here. */
+    if (argc != -1)
+        Intent_ResetOwnership();
 
     // Mettre a jour ici pour commencer le jeu directement en mode cinema
     CinemaMode = FALSE;
@@ -1809,6 +1819,12 @@ restartloop:
                     WaitNoKey35 = FALSE;
             }
 
+            /* P2 input-intent layer. Runs before the explicit F1-F4 path so a
+               deliberate binding still wins on the same tick: the layer sets
+               what the player's movement implies, the keypress overrides it.
+               No-op unless IntentLayerEnabled. */
+            Intent_Update();
+
             if ((Input & (I_NORMAL | I_SPORTIF | I_AGRESSIF | I_DISCRET))
                     AND(PtrComportement->Flags & CF_COMPORTEMENT)
                         AND(ptrobj->Obj.Body.Num != -1)
@@ -1823,6 +1839,10 @@ restartloop:
                 case C_CONQUE:
                 case C_JETPACK:
                     SaveTimer();
+
+                    /* An explicit binding is an authoritative player claim and
+                       clears any stale script ownership (INPUT_INTENT.H). */
+                    Intent_PlayerTookMode();
 
                     if (Input & I_NORMAL)
                         SetComportement(C_NORMAL);

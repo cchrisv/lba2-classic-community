@@ -1,4 +1,5 @@
 #include "C_EXTERN.H"
+#include "INPUT_INTENT.H"
 //#include	"messtwin.cpp"
 
 #include <SVGA/SCREEN.H>
@@ -830,6 +831,9 @@ void DoLife(U8 numobj) {
         case LM_COMPORTEMENT_HERO:
             InitAnim(GEN_ANIM_RIEN, ANIM_REPEAT, NUM_PERSO);
             SetComportement(*PtrPrg++);
+        /* The script now owns the mode and keeps it until it writes again --
+           "accept the hold" (research/P2-behaviour-lease-design-v2.md §6). */
+        Intent_ScriptTookMode();
 
             // In the attract demo, a scripted behaviour change flashes the behaviour menu, except
             // during a full-scene flip (AFF_ALL_FLIP) so it does not pop over scene setup / a
