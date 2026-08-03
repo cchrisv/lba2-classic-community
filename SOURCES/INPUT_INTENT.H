@@ -42,9 +42,13 @@ void Intent_ScriptTookMode(void);
    declined to add: those bindings already existed and were never removed. */
 void Intent_PlayerTookMode(void);
 
-/* Clear script ownership. Called where a new scene or a load makes the previous
-   script's claim meaningless -- not a timed release, which the corpus evidence
-   refutes (research/P2-script-release-evidence-cfg.md). */
+/* Clear script ownership. The only AUTOMATIC caller is a new game, the single
+   lifecycle where a previous script's claim is unambiguously meaningless; the
+   `intent reset` console verb also calls it as an explicit diagnostic escape.
+   NOT called on a cube change (§3's corpus evidence forbids releasing there)
+   and NOT on load (§6.2: load is fail-open by omission, deliberately, because
+   every attempt to hook it was either path-inconsistent or stranded pad-only
+   players). Never a timed release, which the corpus evidence refutes. */
 void Intent_ResetOwnership(void);
 
 /* TRUE while a script owns the mode. Exposed for the HUD/instrumentation and

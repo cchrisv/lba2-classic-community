@@ -680,10 +680,15 @@ void InitGame(int argc) {
     FlagWater = FALSE;
     NumObjFollow = NUM_PERSO;
     SaveComportement = Comportement = C_NORMAL;
-    /* A new game makes any previous script's claim meaningless. This is the one
-       lifecycle where clearing ownership is unambiguously correct -- unlike a
-       cube change, which §3's corpus evidence forbids releasing on. */
-    Intent_ResetOwnership();
+    /* A NEW game makes any previous script's claim meaningless -- but InitGame
+       is also the load entry (`argc == -1` below sets FlagLoadGame and calls
+       LoadGameNumCube), so this must not fire there. Clearing on load would
+       reintroduce the partial, path-dependent load reset that was withdrawn:
+       an ordinary save load would clear ownership while RestartValidePos would
+       not. Load behaviour is fail-open by omission and documented as such
+       (research/P2-behaviour-lease-design-v2.md §6.2), not by a reset here. */
+    if (argc != -1)
+        Intent_ResetOwnership();
 
     // Mettre a jour ici pour commencer le jeu directement en mode cinema
     CinemaMode = FALSE;
