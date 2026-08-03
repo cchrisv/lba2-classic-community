@@ -13,9 +13,9 @@ U32 UiScale_FromHeight(U32 framebufferHeight) {
     return 3;
 }
 
-U32 UiScale_FitRows(U32 rows, U32 rowPitchAtScale1, U32 chromeAtScale1,
-                    U32 availableHeight) {
-    U32 scale = UiScale_Current();
+U32 UiScale_FitRowsFrom(U32 ceiling, U32 rows, U32 rowPitchAtScale1,
+                        U32 chromeAtScale1, U32 availableHeight) {
+    U32 scale = (ceiling < 1) ? 1 : ceiling;
     while (scale > 1) {
         const U32 needed = (rows * rowPitchAtScale1 + chromeAtScale1) * scale;
         if (needed <= availableHeight)
@@ -23,6 +23,12 @@ U32 UiScale_FitRows(U32 rows, U32 rowPitchAtScale1, U32 chromeAtScale1,
         scale--;
     }
     return scale;
+}
+
+U32 UiScale_FitRows(U32 rows, U32 rowPitchAtScale1, U32 chromeAtScale1,
+                    U32 availableHeight) {
+    return UiScale_FitRowsFrom(UiScale_Current(), rows, rowPitchAtScale1,
+                               chromeAtScale1, availableHeight);
 }
 
 U32 UiScale_Current(void) {

@@ -21,6 +21,8 @@
 #include "INPUT.H"
 #include "GAMEPAD_PRESET.H"
 #include "UI_SCALE.H"
+
+#include <SVGA/AFFSTR.H>
 #include "GAMEMENU.H"
 
 #include <FILEIO/SAVEPNG.H>
@@ -72,7 +74,10 @@ S32 SelectKey = 0;
    the accept/cancel row off-screen. UiScale_FitRows returns the largest integer
    scale whose content actually fits. At 640x480 every value below resolves to
    the original literals, so the classic layout is unchanged. */
-#define CFG_SCALE ((S32)UiScale_FitRows(MAX_INPUT, 10, 55, ModeDesiredY))
+/* Chrome is 115 at scale 1, not 55: CFG_Y0 10 + list remainder 35 + list->menu
+   gap 5 + menu block 40 + menu->status gap 5 + status block 20. Understating it
+   let scale 2 pass at 900-px heights and pushed the status block off-screen. */
+#define CFG_SCALE ((S32)UiScale_FitRows(MAX_INPUT, 10, 115, ModeDesiredY))
 #define CFG_HALFW (310 * CFG_SCALE)
 #define CFG_ROW (10 * CFG_SCALE)
 
@@ -383,7 +388,7 @@ void DrawOneConfig(S32 n) {
 
     if (n == SelectConfig) {
         CoulText(COUL_CONFIG, -1);
-        x -= 5;
+        x -= 5 * CFG_SCALE;
     } else {
         CoulText(COUL_TXT, -1);
     }
@@ -499,10 +504,10 @@ void DrawOneConfigMenu(S32 n) {
         boxchars = (S32)strlen(txt);
     }
 
-    x0 = (S32)ModeDesiredX / 2 - (boxchars * SizeChar) / 2 - 10;
-    y0 = y - 2;
-    x1 = (S32)ModeDesiredX / 2 + (boxchars * SizeChar) / 2 + 10;
-    y1 = y + 8;
+    x0 = (S32)ModeDesiredX / 2 - (boxchars * (S32)SizeChar) / 2 - 10 * CFG_SCALE;
+    y0 = y - 2 * CFG_SCALE;
+    x1 = (S32)ModeDesiredX / 2 + (boxchars * (S32)SizeChar) / 2 + 10 * CFG_SCALE;
+    y1 = y + 8 * CFG_SCALE;
 
     CopyBlock(x0, y0, x1, y1, Screen, x0, y0, Log);
 
@@ -584,7 +589,7 @@ void DrawStatusConfig(S32 num) {
 
         FormatUtf8ToCp850(lineBuf, sizeof(lineBuf),
                           GetLocalizedMenuLabel(MENU_LABEL_KEYCFG_FOOTER), kExit, kSel, kClr);
-        GraphPrintf(FALSE, (S32)ModeDesiredX / 2 - (strlen(lineBuf) * SizeChar) / 2, CFG_TXT_Y0 + 6, lineBuf);
+        GraphPrintf(FALSE, (S32)ModeDesiredX / 2 - (strlen(lineBuf) * SizeChar) / 2, CFG_TXT_Y0 + 6 * CFG_SCALE, lineBuf);
         return;
     }
 
@@ -598,7 +603,7 @@ void DrawStatusConfig(S32 num) {
         CoulText(COUL_STATUS, -1);
     }
 
-    GraphPrintf(FALSE, (S32)ModeDesiredX / 2 - (strlen(txt) * SizeChar) / 2, CFG_TXT_Y0 + 7, txt);
+    GraphPrintf(FALSE, (S32)ModeDesiredX / 2 - (strlen(txt) * SizeChar) / 2, CFG_TXT_Y0 + 7 * CFG_SCALE, txt);
 }
 
 //▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
@@ -612,24 +617,24 @@ void DrawScreenConfig(S32 gamepadTripleFooter) {
 
     // Fenetres Action/Key1/Key2
 
-    DrawCadreConfig(CFG_X0, CFG_Y0, KEY1_X - 11, CFG_Y0 + 20, FALSE);
-    DrawCadreConfig(KEY1_X - 9, CFG_Y0, KEY2_X - 11, CFG_Y0 + 20, FALSE);
-    DrawCadreConfig(KEY2_X - 9, CFG_Y0, CFG_X1, CFG_Y0 + 20, FALSE);
+    DrawCadreConfig(CFG_X0, CFG_Y0, KEY1_X - 11 * CFG_SCALE, CFG_Y0 + 20 * CFG_SCALE, FALSE);
+    DrawCadreConfig(KEY1_X - 9 * CFG_SCALE, CFG_Y0, KEY2_X - 11 * CFG_SCALE, CFG_Y0 + 20 * CFG_SCALE, FALSE);
+    DrawCadreConfig(KEY2_X - 9 * CFG_SCALE, CFG_Y0, CFG_X1, CFG_Y0 + 20 * CFG_SCALE, FALSE);
 
-    DrawCadreConfig(CFG_X0, CFG_Y0 + 20 + 2, KEY1_X - 11, CFG_Y1, FALSE);
-    DrawCadreConfig(KEY1_X - 9, CFG_Y0 + 20 + 2, KEY2_X - 11, CFG_Y1, FALSE);
-    DrawCadreConfig(KEY2_X - 9, CFG_Y0 + 20 + 2, CFG_X1, CFG_Y1, FALSE);
+    DrawCadreConfig(CFG_X0, CFG_Y0 + 22 * CFG_SCALE, KEY1_X - 11 * CFG_SCALE, CFG_Y1, FALSE);
+    DrawCadreConfig(KEY1_X - 9 * CFG_SCALE, CFG_Y0 + 22 * CFG_SCALE, KEY2_X - 11 * CFG_SCALE, CFG_Y1, FALSE);
+    DrawCadreConfig(KEY2_X - 9 * CFG_SCALE, CFG_Y0 + 22 * CFG_SCALE, CFG_X1, CFG_Y1, FALSE);
 
     CoulText(COUL_CADRE, -1);
 
     GetMultiText(START_MENUS_TXT + CFG_TXT_ACTION, string);
-    GraphPrintf(FALSE, ACTION_X, CFG_Y0 + 7, string);
+    GraphPrintf(FALSE, ACTION_X, CFG_Y0 + 7 * CFG_SCALE, string);
 
     GetMultiText(START_MENUS_TXT + CFG_TXT_KEY1, string);
-    GraphPrintf(FALSE, KEY1_X, CFG_Y0 + 7, string);
+    GraphPrintf(FALSE, KEY1_X, CFG_Y0 + 7 * CFG_SCALE, string);
 
     GetMultiText(START_MENUS_TXT + CFG_TXT_KEY2, string);
-    GraphPrintf(FALSE, KEY2_X, CFG_Y0 + 7, string);
+    GraphPrintf(FALSE, KEY2_X, CFG_Y0 + 7 * CFG_SCALE, string);
 
     // Menu
 
@@ -707,6 +712,14 @@ void Config_MainCapture(const char *path) {
 
 //▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 void MenuConfig(void) {
+    /* Scale the glyphs with the layout (DESIGN.md §4). Scaling boxes without the
+       font was why the first attempt was rejected: bigger panels around the same
+       8-px text. This screen is modal and owns its event loop, so the scale is
+       set here and restored on exit -- leaking a non-1 TextScale would enlarge
+       text in whatever drew next. */
+    const U32 memotextscale = TextScale;
+    TextScale = (U32)CFG_SCALE;
+
     S32 oldselect;
     U32 lasttime;
     U32 repeattime;
@@ -1004,6 +1017,8 @@ endloop:
         InitKeyStrings();
     }
 
+    TextScale = memotextscale;
+
     CopyScreen(Screen, Log);
     BoxStaticAdd(0, 0, ModeDesiredX, ModeDesiredY);
 
@@ -1057,6 +1072,14 @@ static S32 CheckGamepadKeyConfig(S32 key) {
 }
 
 void MenuGamepadConfig(void) {
+    /* Scale the glyphs with the layout (DESIGN.md §4). Scaling boxes without
+       the font was why the first attempt was rejected: bigger panels around the
+       same 8-px text. Both config screens are modal and own their event loop, so
+       the scale is set on entry and restored on every exit below -- leaking a
+       non-1 TextScale would enlarge text in whatever drew next. */
+    const U32 memotextscale = TextScale;
+    TextScale = (U32)CFG_SCALE;
+
     S32 oldselect;
     U32 lasttime;
     U32 repeattime;
@@ -1330,6 +1353,7 @@ endloop_pad:
     }
 
     s_ConfigGamepadTripleFooter = 0;
+    TextScale = memotextscale;
 
     CopyScreen(Screen, Log);
     BoxStaticAdd(0, 0, ModeDesiredX, ModeDesiredY);

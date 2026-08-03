@@ -57,22 +57,47 @@ int main() {
         prev = s;
     }
 
-    /* Content-aware cap. Under LBA2_UI_SCALE_TEST, UiScale_Current() is pinned
-       to 1, so these assert the cap never EXCEEDS the ceiling and never drops
-       below 1 -- the shape of the rule, independent of framebuffer height. */
+    /* Content-aware cap, exercised through the ceiling-taking form so the
+       reduction loop actually runs. The previous version called the wrapper,
+       whose ceiling is pinned to 1 under the test define, so no reduction ever
+       happened and the cap was untested. */
     {
-        /* Fits trivially: capped by the ceiling, not by content. */
-        unsigned s1 = (unsigned)UiScale_FitRows(36, 10, 55, 10000);
-        check(s1 == 1, "fit: ceiling-bound", 0, s1, 1);
+        /* CONFIG.CPP's real numbers: 36 rows, 10-px pitch, 115-px chrome
+           (CFG_Y0 10 + list remainder 35 + gap 5 + menu 40 + gap 5 + status 20).
+           Total at scale 1 = 475. */
+        const unsigned ROWS = 36, PITCH = 10, CHROME = 115;
 
-        /* Cannot fit even at scale 1 -> still 1, never 0. Invisible UI would
-           hide the layout problem rather than surface it. */
-        unsigned s0 = (unsigned)UiScale_FitRows(36, 10, 55, 10);
-        check(s0 == 1, "fit: floor is 1", 0, s0, 1);
+        /* 1080p: scale 3 needs 1425 (over), scale 2 needs 950 -> 2. */
+        unsigned s1080 = (unsigned)UiScale_FitRowsFrom(3, ROWS, PITCH, CHROME, 1080);
+        check(s1080 == 2, "cap: 1920x1080 -> 2", 1080, s1080, 2);
 
-        /* Zero rows is a degenerate but reachable case (an empty list). */
-        unsigned sz = (unsigned)UiScale_FitRows(0, 10, 55, 480);
-        check(sz >= 1, "fit: zero rows", 0, sz, 1);
+        /* 1600x900: ceiling is 3; 3 needs 1425 and 2 needs 950, both over 900,
+           so it must fall to 1. The first version used chrome=55, computed
+           830 <= 900, wrongly allowed 2, and pushed the status block 50 px
+           off-screen. This case is that bug. */
+        unsigned s900 = (unsigned)UiScale_FitRowsFrom(3, ROWS, PITCH, CHROME, 900);
+        check(s900 == 1, "cap: 1600x900 -> 1 (not 2)", 900, s900, 1);
+
+        /* 720p: ceiling 2 needs 950 > 720 -> 1. */
+        unsigned s720 = (unsigned)UiScale_FitRowsFrom(2, ROWS, PITCH, CHROME, 720);
+        check(s720 == 1, "cap: 1280x720 -> 1", 720, s720, 1);
+
+        /* Exact-fit boundary: 950 available is exactly scale 2. */
+        unsigned sExact = (unsigned)UiScale_FitRowsFrom(3, ROWS, PITCH, CHROME, 950);
+        check(sExact == 2, "cap: exact fit at 950", 950, sExact, 2);
+
+        /* One pixel short of exact fit must step down. */
+        unsigned sShort = (unsigned)UiScale_FitRowsFrom(3, ROWS, PITCH, CHROME, 949);
+        check(sShort == 1, "cap: 949 steps down", 949, sShort, 1);
+
+        /* Never returns 0, even when nothing fits: invisible UI would hide the
+           layout problem instead of surfacing it. */
+        unsigned sTiny = (unsigned)UiScale_FitRowsFrom(3, ROWS, PITCH, CHROME, 10);
+        check(sTiny == 1, "cap: floor is 1", 10, sTiny, 1);
+
+        /* A ceiling of 0 is defensive, not reachable, but must not underflow. */
+        unsigned sZero = (unsigned)UiScale_FitRowsFrom(0, ROWS, PITCH, CHROME, 1080);
+        check(sZero == 1, "cap: zero ceiling floors to 1", 1080, sZero, 1);
     }
 
     if (failures) {

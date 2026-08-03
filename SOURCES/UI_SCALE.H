@@ -51,6 +51,15 @@ U32 UiScale_FromHeight(U32 framebufferHeight);
 U32 UiScale_FitRows(U32 rows, U32 rowPitchAtScale1, U32 chromeAtScale1,
                     U32 availableHeight);
 
+/* Same reduction, with the ceiling supplied instead of read from the live
+   framebuffer. This is the testable form: UiScale_FitRows is a thin wrapper
+   that passes UiScale_Current(). Without it the cap could not be exercised at
+   all under the host test, where UiScale_Current() is pinned to 1 and the
+   reduction loop is therefore never entered -- which is exactly how the first
+   version's cap tests came to be vacuous. */
+U32 UiScale_FitRowsFrom(U32 ceiling, U32 rows, U32 rowPitchAtScale1,
+                        U32 chromeAtScale1, U32 availableHeight);
+
 /* Current scale, derived from the live framebuffer (ModeDesiredY). Recomputed
    rather than cached, so a runtime resolution switch (Res_Switch) is picked up
    without a separate invalidation path. */
