@@ -474,8 +474,12 @@ static void cmd_ui_dispatch(int argc, const char *argv[]) {
            menu PCX into Screen (the background MenuConfig normally inherits
            from its Main Menu → Options → Controls invocation chain), arms a
            one-shot SavePNG, and calls MenuConfig directly. */
-        Config_MainCapture(argv[2]);
-        Console_Print("ui config -> %s", argv[2]);
+        /* Optional 4th arg selects the focused row (0..MAX_INPUT+2), which is
+           how a capture reaches a scrolled page of the list; omitted leaves
+           focus where it was. */
+        S32 startRow = (argc >= 4) ? (S32)atoi(argv[3]) : -1;
+        Config_MainCapture(argv[2], startRow);
+        Console_Print("ui config row=%d -> %s", (int)startRow, argv[2]);
         return;
     }
     if (argc >= 4 && !strcmp(argv[1], "found-object")) {

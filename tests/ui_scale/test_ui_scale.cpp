@@ -100,6 +100,150 @@ int main() {
         check(sZero == 1, "cap: zero ceiling floors to 1", 1080, sZero, 1);
     }
 
+    /* ---- Visible-row window (pagination) -------------------------------- */
+    {
+        /* Same config-screen metrics as the cap block above. */
+        const unsigned ROWS = 36, PITCH = 10, CHROME = 115;
+
+        /* 640x480 at scale 1 fits the whole list, so pagination must be inert
+           there and the classic layout must not gain a scrollbar's worth of
+           behaviour it never had: (480-115)/10 = 36.5 -> capped at 36. */
+        unsigned v480 = (unsigned)UiScale_VisibleRows(1, PITCH, CHROME, 480, ROWS);
+        check(v480 == ROWS, "rows: 640x480 scale 1 shows all", 480, v480, ROWS);
+
+        /* 720p at scale 2 -- the case pagination exists for. Capping the scale
+           to fit all 36 rows pinned this resolution to scale 1; with a window,
+           (720-230)/20 = 24 rows are visible at double size. */
+        unsigned v720 = (unsigned)UiScale_VisibleRows(2, PITCH, CHROME, 720, ROWS);
+        check(v720 == 24, "rows: 1280x720 scale 2 shows 24", 720, v720, 24);
+
+        /* 1080p at scale 3: (1080-345)/30 = 24.5 -> 24. */
+        unsigned v1080 = (unsigned)UiScale_VisibleRows(3, PITCH, CHROME, 1080, ROWS);
+        check(v1080 == 24, "rows: 1920x1080 scale 3 shows 24", 1080, v1080, 24);
+
+        /* Never exceeds the list length even with height to spare. */
+        unsigned vBig = (unsigned)UiScale_VisibleRows(1, PITCH, CHROME, 4000, ROWS);
+        check(vBig == ROWS, "rows: capped at maxRows", 4000, vBig, ROWS);
+
+        /* Floor is 1 while the list is non-empty, including when chrome alone
+           overflows: an empty panel would hide the layout bug. */
+        unsigned vTiny = (unsigned)UiScale_VisibleRows(3, PITCH, CHROME, 100, ROWS);
+        check(vTiny == 1, "rows: floor is 1 when chrome overflows", 100, vTiny, 1);
+
+        /* Exactly chrome-sized is the boundary of that floor. */
+        unsigned vExactChrome = (unsigned)UiScale_VisibleRows(1, PITCH, CHROME, CHROME, ROWS);
+        check(vExactChrome == 1, "rows: chrome-exact floors to 1", CHROME, vExactChrome, 1);
+
+        /* One pitch above chrome is the first row that genuinely fits. */
+        unsigned vOne = (unsigned)UiScale_VisibleRows(1, PITCH, CHROME, CHROME + PITCH, ROWS);
+        check(vOne == 1, "rows: one row above chrome", CHROME + PITCH, vOne, 1);
+
+        /* An empty list has no rows to show -- distinct from the floor above,
+           which only applies while there is something to draw. */
+        unsigned vNone = (unsigned)UiScale_VisibleRows(1, PITCH, CHROME, 480, 0);
+        check(vNone == 0, "rows: empty list shows none", 480, vNone, 0);
+
+        /* Degenerate pitch must not divide by zero. */
+        unsigned vNoPitch = (unsigned)UiScale_VisibleRows(1, 0, CHROME, 480, ROWS);
+        check(vNoPitch == 0, "rows: zero pitch is not a crash", 480, vNoPitch, 0);
+
+        /* Scale 0 is defensive; it must behave as scale 1, not divide by zero. */
+        unsigned vZeroScale = (unsigned)UiScale_VisibleRows(0, PITCH, CHROME, 480, ROWS);
+        check(vZeroScale == ROWS, "rows: zero scale floors to 1", 480, vZeroScale, ROWS);
+
+        /* More height never shows fewer rows, at fixed scale. */
+        for (unsigned h = 120; h <= 1200; h += 7) {
+            unsigned a = (unsigned)UiScale_VisibleRows(2, PITCH, CHROME, h, ROWS);
+            unsigned b = (unsigned)UiScale_VisibleRows(2, PITCH, CHROME, h + 7, ROWS);
+            check(b >= a, "rows: monotonic in height", h, b, a);
+        }
+    }
+
+    /* ---- Scroll follow ---------------------------------------------------- */
+    {
+        const unsigned TOTAL = 36, VIS = 24;
+
+        /* The whole list fitting must pin the window at 0 -- this is what keeps
+           640x480 bit-identical to the un-paginated layout, not merely close. */
+        check(UiScale_ScrollFollow(0, 35, TOTAL, TOTAL) == 0,
+              "follow: full list never scrolls", 35,
+              (unsigned)UiScale_ScrollFollow(0, 35, TOTAL, TOTAL), 0);
+        check(UiScale_ScrollFollow(0, 0, TOTAL + 10, TOTAL) == 0,
+              "follow: window larger than list", 0,
+              (unsigned)UiScale_ScrollFollow(0, 0, TOTAL + 10, TOTAL), 0);
+
+        /* Minimal movement: a selection already on screen leaves it alone. */
+        check(UiScale_ScrollFollow(5, 5, VIS, TOTAL) == 5,
+              "follow: top of window is stable", 5,
+              (unsigned)UiScale_ScrollFollow(5, 5, VIS, TOTAL), 5);
+        check(UiScale_ScrollFollow(5, 28, VIS, TOTAL) == 5,
+              "follow: bottom of window is stable", 28,
+              (unsigned)UiScale_ScrollFollow(5, 28, VIS, TOTAL), 5);
+
+        /* Stepping one past each edge scrolls by exactly one row. */
+        check(UiScale_ScrollFollow(5, 4, VIS, TOTAL) == 4,
+              "follow: step above window", 4,
+              (unsigned)UiScale_ScrollFollow(5, 4, VIS, TOTAL), 4);
+        check(UiScale_ScrollFollow(5, 29, VIS, TOTAL) == 6,
+              "follow: step below window", 29,
+              (unsigned)UiScale_ScrollFollow(5, 29, VIS, TOTAL), 6);
+
+        /* The last row pins the window to the end -- never past it, which would
+           show blank rows under the final entry. */
+        check(UiScale_ScrollFollow(0, TOTAL - 1, VIS, TOTAL) == TOTAL - VIS,
+              "follow: last row clamps to end", TOTAL - 1,
+              (unsigned)UiScale_ScrollFollow(0, TOTAL - 1, VIS, TOTAL), TOTAL - VIS);
+
+        /* Jumping to row 0 (the wrap from the footer) returns to the top. */
+        check(UiScale_ScrollFollow(TOTAL - VIS, 0, VIS, TOTAL) == 0,
+              "follow: first row returns to top", 0,
+              (unsigned)UiScale_ScrollFollow(TOTAL - VIS, 0, VIS, TOTAL), 0);
+
+        /* A scroll left stale beyond the end is pulled back into range. */
+        check(UiScale_ScrollFollow(TOTAL, 0, VIS, TOTAL) == 0,
+              "follow: over-scrolled state recovers", 0,
+              (unsigned)UiScale_ScrollFollow(TOTAL, 0, VIS, TOTAL), 0);
+        check(UiScale_ScrollFollow(TOTAL, TOTAL - 1, VIS, TOTAL) == TOTAL - VIS,
+              "follow: over-scrolled clamps to end", TOTAL - 1,
+              (unsigned)UiScale_ScrollFollow(TOTAL, TOTAL - 1, VIS, TOTAL), TOTAL - VIS);
+
+        /* Out-of-range selection must not read past the list. */
+        check(UiScale_ScrollFollow(0, TOTAL + 5, VIS, TOTAL) == TOTAL - VIS,
+              "follow: selection past end is clamped", TOTAL + 5,
+              (unsigned)UiScale_ScrollFollow(0, TOTAL + 5, VIS, TOTAL), TOTAL - VIS);
+
+        /* A single-row window still tracks, and never underflows at row 0. */
+        check(UiScale_ScrollFollow(0, 0, 1, TOTAL) == 0,
+              "follow: single-row window at top", 0,
+              (unsigned)UiScale_ScrollFollow(0, 0, 1, TOTAL), 0);
+        check(UiScale_ScrollFollow(0, 7, 1, TOTAL) == 7,
+              "follow: single-row window tracks", 7,
+              (unsigned)UiScale_ScrollFollow(0, 7, 1, TOTAL), 7);
+
+        /* Degenerate window is defensive, not reachable; must not divide or
+           underflow its way into a wild offset. */
+        check(UiScale_ScrollFollow(3, 9, 0, TOTAL) == 0,
+              "follow: zero window floors to 0", 9,
+              (unsigned)UiScale_ScrollFollow(3, 9, 0, TOTAL), 0);
+
+        /* THE INVARIANT, over every reachable state: the selected row always
+           lands inside the returned window, and the window never runs off
+           either end. Walking it exhaustively is what makes the wrap and clamp
+           cases above regression-proof rather than merely spot-checked. */
+        for (unsigned vis = 1; vis <= TOTAL; vis++) {
+            for (unsigned scroll = 0; scroll <= TOTAL; scroll++) {
+                for (unsigned sel = 0; sel < TOTAL; sel++) {
+                    unsigned got = (unsigned)UiScale_ScrollFollow(scroll, sel, vis, TOTAL);
+                    unsigned span = (vis >= TOTAL) ? TOTAL : vis;
+                    check(sel >= got && sel < got + span,
+                          "follow: selection always visible", sel, got, scroll);
+                    check(got + span <= TOTAL, "follow: window stays in range",
+                          sel, got + span, TOTAL);
+                }
+            }
+        }
+    }
+
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
