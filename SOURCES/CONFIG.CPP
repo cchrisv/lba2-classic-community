@@ -422,7 +422,7 @@ void DrawOneConfig(S32 n) {
             DrawConfigFire(x0, y0, x1, y1, FIRE_SELECT_MENU);
             DrawCadre(x0, y0, x1, y1, ALL_ANGLES);
         } else
-            x -= 5;
+            x -= 5 * CFG_SCALE;
     }
 
     RestoreAngles(x0, y0, x1, y1);
@@ -455,7 +455,7 @@ void DrawOneConfig(S32 n) {
             DrawCadre(x0, y0, x1, y1, ALL_ANGLES);
         } else {
             CoulText(COUL_CONFIG, -1);
-            x -= 5;
+            x -= 5 * CFG_SCALE;
         }
     }
 
@@ -504,9 +504,9 @@ void DrawOneConfigMenu(S32 n) {
         boxchars = (S32)strlen(txt);
     }
 
-    x0 = (S32)ModeDesiredX / 2 - (boxchars * (S32)SizeChar) / 2 - 10 * CFG_SCALE;
+    x0 = (S32)ModeDesiredX / 2 - (boxchars * (S32)SizeChar * CFG_SCALE) / 2 - 10 * CFG_SCALE;
     y0 = y - 2 * CFG_SCALE;
-    x1 = (S32)ModeDesiredX / 2 + (boxchars * (S32)SizeChar) / 2 + 10 * CFG_SCALE;
+    x1 = (S32)ModeDesiredX / 2 + (boxchars * (S32)SizeChar * CFG_SCALE) / 2 + 10 * CFG_SCALE;
     y1 = y + 8 * CFG_SCALE;
 
     CopyBlock(x0, y0, x1, y1, Screen, x0, y0, Log);
@@ -526,7 +526,7 @@ void DrawOneConfigMenu(S32 n) {
         CoulText(COUL_MENU, -1);
     }
 
-    GraphPrintf(FALSE, (S32)ModeDesiredX / 2 - (strlen(txt) * SizeChar) / 2, y, txt);
+    GraphPrintf(FALSE, (S32)ModeDesiredX / 2 - ((S32)strlen(txt) * (S32)SizeChar * CFG_SCALE) / 2, y, txt);
 
     BoxStaticAdd(x0, y0, x1, y1);
 }
@@ -589,7 +589,7 @@ void DrawStatusConfig(S32 num) {
 
         FormatUtf8ToCp850(lineBuf, sizeof(lineBuf),
                           GetLocalizedMenuLabel(MENU_LABEL_KEYCFG_FOOTER), kExit, kSel, kClr);
-        GraphPrintf(FALSE, (S32)ModeDesiredX / 2 - (strlen(lineBuf) * SizeChar) / 2, CFG_TXT_Y0 + 6 * CFG_SCALE, lineBuf);
+        GraphPrintf(FALSE, (S32)ModeDesiredX / 2 - ((S32)strlen(lineBuf) * (S32)SizeChar * CFG_SCALE) / 2, CFG_TXT_Y0 + 6 * CFG_SCALE, lineBuf);
         return;
     }
 
@@ -603,7 +603,7 @@ void DrawStatusConfig(S32 num) {
         CoulText(COUL_STATUS, -1);
     }
 
-    GraphPrintf(FALSE, (S32)ModeDesiredX / 2 - (strlen(txt) * SizeChar) / 2, CFG_TXT_Y0 + 7 * CFG_SCALE, txt);
+    GraphPrintf(FALSE, (S32)ModeDesiredX / 2 - ((S32)strlen(txt) * (S32)SizeChar * CFG_SCALE) / 2, CFG_TXT_Y0 + 7 * CFG_SCALE, txt);
 }
 
 //▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀

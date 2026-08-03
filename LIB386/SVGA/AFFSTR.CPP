@@ -286,6 +286,40 @@ void AffString(S32 x, S32 y, char *str) {
        off the end of Log, corrupting memory rather than merely looking wrong.
        So each destination pixel is bounds-checked against the framebuffer. */
     const S32 scale = (TextScale < 1) ? 1 : (S32)TextScale;
+
+    if (scale == 1) {
+        /* Original unscaled blit, verbatim. Kept as its own path rather than
+           folded into the scaled one so that scale 1 is byte-identical by
+           CONSTRUCTION, not merely by observation -- and so the per-pixel bounds
+           check below is not imposed on every AffString call in the engine. */
+        U8 lineU;
+        PTR_U8 ptrU;
+        PTR_U8 fontU;
+        PTR_U8 ScreenPtr = (PTR_U8)Log + TabOffLine[y] + x + SizeChar;
+
+        while ((character = *str++) != 0) {
+            fontU = &Font8x8[character * SizeChar];
+            ptrU = ScreenPtr - SizeChar;
+
+            for (U32 pos = SizeChar; pos > 0; --pos) {
+                lineU = *fontU++;
+                S32 maskU = 0x80;
+                while (maskU > 0) {
+                    if (lineU & maskU) {
+                        *ptrU = TextInk;
+                    } else if (TextPaper != 0xFF) {
+                        *ptrU = TextPaper;
+                    }
+                    ptrU++;
+                    maskU >>= 1;
+                }
+                ptrU += ModeDesiredX - SizeChar;
+            }
+            ScreenPtr += SizeChar;
+        }
+        return;
+    }
+
     const S32 glyphW = (S32)SizeChar * scale;
     const S32 fbW = (S32)ModeDesiredX;
     const S32 fbH = (S32)ModeDesiredY;
