@@ -35,6 +35,11 @@ void Intent_ScriptTookMode(void) {
     s_aggressiveHold = 0;
 }
 
+void Intent_PlayerTookMode(void) {
+    s_scriptOwns = FALSE;
+    s_aggressiveHold = 0;
+}
+
 void Intent_ResetOwnership(void) {
     s_scriptOwns = FALSE;
     s_aggressiveHold = 0;
@@ -50,6 +55,15 @@ U32 Intent_RefusedCount(void) {
 
 const char *Intent_LastRefusal(void) {
     return s_lastRefusal;
+}
+
+/* Refusals are counted per scene, not cumulatively: an intolerable hold shows
+   up localised to one scripted sequence, and a running total from boot hides
+   exactly that. Ownership is NOT touched here -- releasing on cube change is
+   what the corpus evidence forbids (§3). */
+void Intent_SceneChanged(void) {
+    s_refused = 0;
+    s_lastRefusal = "none";
 }
 
 void Intent_ResetStats(void) {

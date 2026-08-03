@@ -1190,6 +1190,10 @@ void ChangeCube() {
     // cube, deterministic on every host. Normal play unchanged. See issue #176.
     srand(Demo_RngSeed(DemoSlide, TimerRefHR, NewCube));
 
+    /* Per-scene refusal counter only; ownership deliberately survives a cube
+       change, which is what §3's corpus evidence requires. */
+    Intent_SceneChanged();
+
     if (FlagChgCube)
         SaveTimer();
     //	if( !FlagLoadGame )	SaveTimer() ;

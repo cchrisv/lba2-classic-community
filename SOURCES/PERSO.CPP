@@ -680,6 +680,10 @@ void InitGame(int argc) {
     FlagWater = FALSE;
     NumObjFollow = NUM_PERSO;
     SaveComportement = Comportement = C_NORMAL;
+    /* A new game makes any previous script's claim meaningless. This is the one
+       lifecycle where clearing ownership is unambiguously correct -- unlike a
+       cube change, which §3's corpus evidence forbids releasing on. */
+    Intent_ResetOwnership();
 
     // Mettre a jour ici pour commencer le jeu directement en mode cinema
     CinemaMode = FALSE;
@@ -1830,6 +1834,10 @@ restartloop:
                 case C_CONQUE:
                 case C_JETPACK:
                     SaveTimer();
+
+                    /* An explicit binding is an authoritative player claim and
+                       clears any stale script ownership (INPUT_INTENT.H). */
+                    Intent_PlayerTookMode();
 
                     if (Input & I_NORMAL)
                         SetComportement(C_NORMAL);

@@ -36,6 +36,12 @@ void Intent_Update(void);
    mode, the player's movement intent is refused. */
 void Intent_ScriptTookMode(void);
 
+/* An explicit player behaviour binding (the shipping F5-F8 path) was pressed.
+   That is an authoritative player claim and outranks any script claim still
+   standing, so it clears ownership. This is not the "reclaim gesture" §6
+   declined to add: those bindings already existed and were never removed. */
+void Intent_PlayerTookMode(void);
+
 /* Clear script ownership. Called where a new scene or a load makes the previous
    script's claim meaningless -- not a timed release, which the corpus evidence
    refutes (research/P2-script-release-evidence-cfg.md). */
@@ -53,6 +59,10 @@ U32 Intent_RefusedCount(void);
 /* Why the most recent refusal happened, for tuning. Static string. */
 const char *Intent_LastRefusal(void);
 void Intent_ResetStats(void);
+
+/* Called on cube change. Resets the per-scene refusal count ONLY -- ownership
+   deliberately survives, per §3. */
+void Intent_SceneChanged(void);
 
 /* Master switch. Off leaves the engine in its shipped behaviour exactly, which
    is what keeps Classic comparisons and the pixel-exactness gate meaningful
