@@ -4,7 +4,7 @@
  * behaviour: it compares all 60 state x event cells against a literal matrix
  * transcribed from §7, then asserts the invariants that outlive the table. */
 #include <cstdio>
-#include "GPU_PRESENT_STATE.H"
+#include <SYSTEM/GPU_PRESENT_STATE.H>
 
 static int failures = 0;
 

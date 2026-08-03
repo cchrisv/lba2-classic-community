@@ -1,5 +1,6 @@
 #include <SYSTEM/WINDOW.H>
 
+#include <GL/GPU_PRESENT.H>
 #include <SYSTEM/ANDROID.H>
 #include <SYSTEM/FRAME_LIMIT.H>
 #include <SYSTEM/LOG.H>
@@ -25,6 +26,16 @@ const char *windowTitle = NULL;
 SDL_Window *sdlWindow = NULL;
 SDL_Renderer *sdlRenderer = NULL;
 SDL_Texture *sdlTexture = NULL;
+/* GPU mode (research/P3-composition-contract-v6.md). When a GL context is up,
+   sdlRenderer and sdlTexture stay NULL and every present goes through
+   LIB386/GL/GPU_PRESENT.CPP -- §1's "one presenter", made structural rather
+   than promised. When it is not, this file behaves exactly as it did before
+   P3, which is what lets AT-4 keep its hash with the GPU path compiled in. */
+static SDL_GLContext sdlGLContext = NULL;
+/* The vsync the game last asked for, so a presenter created mid-session (the
+   software fallback) comes up with the player's setting rather than SDL's
+   default. */
+static int s_vsyncRequested = 1;
 U32 windowSurfaceResX = 0;
 U32 windowSurfaceResY = 0;
 bool windowFullscreenEnabled = false;
@@ -257,6 +268,203 @@ static void PacePresentIfNeeded(bool paced) {
         FrameLimitWaitNs(wait);
 }
 
+/* --- GPU mode --------------------------------------------------------------
+   The context, the swap and the drawable size live here because the window
+   does; everything drawn through them lives in LIB386/GL/GPU_PRESENT.CPP. */
+
+bool Window_IsGlMode(void) {
+    return sdlGLContext != NULL;
+}
+
+void Window_GlDrawableSize(U32 *outW, U32 *outH) {
+    int w = 0;
+    int h = 0;
+    if (outW == NULL || outH == NULL)
+        return;
+    *outW = 0;
+    *outH = 0;
+    if (sdlWindow == NULL)
+        return;
+    /* Pixels, not points: the GL viewport and the letterbox rect are in
+       drawable pixels, and on a high-DPI display the two differ. */
+    SDL_GetWindowSizeInPixels(sdlWindow, &w, &h);
+    if (w > 0 && h > 0) {
+        *outW = (U32)w;
+        *outH = (U32)h;
+    }
+}
+
+/* Points -> drawable pixels, for the input transform. SDL reports mouse and
+   touch in points; PRESENT_RECT works in pixels and takes this as its scale. */
+static void GlDpiScale(float *sx, float *sy) {
+    int pw = 0;
+    int ph = 0;
+    int ww = 0;
+    int wh = 0;
+    *sx = 1.0f;
+    *sy = 1.0f;
+    if (sdlWindow == NULL)
+        return;
+    SDL_GetWindowSizeInPixels(sdlWindow, &pw, &ph);
+    SDL_GetWindowSize(sdlWindow, &ww, &wh);
+    if (ww > 0 && wh > 0 && pw > 0 && ph > 0) {
+        *sx = (float)pw / (float)ww;
+        *sy = (float)ph / (float)wh;
+    }
+}
+
+void Window_GlPaceAndSwap(S32 paced) {
+    /* The same pacing rule as the SDL path: the wait happens BEFORE the swap,
+       so even the re-anchor after a long stall cannot put two frames on screen
+       back to back. Gameplay commits are paced; event repaints are not (§1). */
+    PacePresentIfNeeded(paced != 0);
+    if (sdlWindow != NULL)
+        SDL_GL_SwapWindow(sdlWindow);
+}
+
+/* Bring up a GL context on an already-created window. Returns false and leaves
+   sdlGLContext NULL if anything fails, which is the caller's cue to fall back
+   to the SDL renderer. */
+static bool CreateGlContext(void) {
+    sdlGLContext = SDL_GL_CreateContext(sdlWindow);
+    if (sdlGLContext == NULL) {
+        Log_Warn("Unable to create a GL context; falling back to the software "
+                 "presenter.\n\tSDL message: %s",
+                 SDL_GetError());
+        return false;
+    }
+    if (!SDL_GL_MakeCurrent(sdlWindow, sdlGLContext)) {
+        Log_Warn("Unable to make the GL context current; falling back to the "
+                 "software presenter.\n\tSDL message: %s",
+                 SDL_GetError());
+        SDL_GL_DestroyContext(sdlGLContext);
+        sdlGLContext = NULL;
+        return false;
+    }
+    /* The player's choice, not a hardcoded 1: a context recreated by recovery
+       would otherwise silently turn vsync back on. A refusal matters for
+       pacing, and silently running at the wrong swap interval would also make
+       any performance comparison against the software path meaningless. */
+    if (!SDL_GL_SetSwapInterval(s_vsyncRequested ? 1 : 0))
+        Log_Warn("The GL context would not take swap interval %d.\n\tSDL message: %s",
+                 s_vsyncRequested, SDL_GetError());
+    return true;
+}
+
+/* Bring up the SDL renderer and its streaming texture -- the presenter this
+   file used before P3, and the one the session ends on if GL cannot be made to
+   work. Idempotent. */
+static bool CreateSdlPresenter(void) {
+    if (sdlWindow == NULL)
+        return false;
+    if (sdlRenderer != NULL && sdlTexture != NULL)
+        return true;
+    if (sdlRenderer == NULL) {
+        sdlRenderer = SDL_CreateRenderer(sdlWindow, NULL);
+        if (sdlRenderer == NULL) {
+            Log_Error("Unable to create the SDL renderer for the software presenter.\n"
+                      "\tSDL message: %s",
+                      SDL_GetError());
+            return false;
+        }
+        SDL_SetRenderVSync(sdlRenderer, s_vsyncRequested ? 1 : 0);
+    }
+    if (sdlTexture == NULL) {
+        sdlTexture = SDL_CreateTexture(sdlRenderer, SDL_PIXELFORMAT_ARGB8888,
+                                       SDL_TEXTUREACCESS_STREAMING, (int)windowSurfaceResX,
+                                       (int)windowSurfaceResY);
+        if (sdlTexture == NULL) {
+            Log_Error("Unable to create the SDL streaming texture at %ux%u.\n"
+                      "\tSDL message: %s",
+                      windowSurfaceResX, windowSurfaceResY, SDL_GetError());
+            /* Do not leave half a presenter behind: a live renderer with no
+               texture is a state every other function here would have to know
+               about. The next frame retries from nothing. */
+            SDL_DestroyRenderer(sdlRenderer);
+            sdlRenderer = NULL;
+            return false;
+        }
+        SDL_SetTextureScaleMode(sdlTexture, SDL_SCALEMODE_NEAREST);
+    }
+    SetLogicalPresentation(windowSurfaceResX, windowSurfaceResY);
+    return true;
+}
+
+bool Window_GlHasContext(void) {
+    return sdlGLContext != NULL;
+}
+
+bool Window_GlRecreateContext(void) {
+    if (sdlWindow == NULL)
+        return false;
+    if (sdlGLContext != NULL) {
+        /* The presenter's objects belong to the context that is about to go, so
+           they are dropped first -- not because the driver needs it (it does
+           not, the names die with the context) but because the module's own
+           bookkeeping has to match, and that bookkeeping is what §6's
+           allocation accounting reads. */
+        GpuPresent_DestroyResources();
+        SDL_GL_MakeCurrent(sdlWindow, NULL);
+        SDL_GL_DestroyContext(sdlGLContext);
+        sdlGLContext = NULL;
+    }
+    /* Deliberately NOT gated on there having been a context: a retry after a
+       failed creation has to be able to succeed, and an early return on
+       sdlGLContext == NULL would make every later attempt fail by definition. */
+    return CreateGlContext();
+}
+
+void Window_FallBackToSoftwarePresenter(void) {
+    /* One way, and terminal for the session (§7).
+     *
+     * ORDER MATTERS, and it took a review to get it right. Destroying the GL
+     * context first and then hoping for a renderer leaves the window with NO
+     * presenter if the renderer does not come -- which §7 does not allow ("no
+     * state crashes or presents nothing"). So the replacement is proved first:
+     *
+     *   1. drop the GL resources while our context is still current, because
+     *      deleting them afterwards, under someone else's context, is not
+     *      defined;
+     *   2. create the SDL renderer, which makes its own GL context current --
+     *      ours survives, merely not current;
+     *   3. only then destroy ours.
+     *
+     * If step 2 fails, step 3 does not happen: the session keeps a GL context
+     * and recovery can rebuild its resources. The worst case is a slower path,
+     * not a dead window. */
+    if (sdlRenderer != NULL && sdlTexture != NULL) {
+        /* Already handed over. */
+        if (sdlGLContext != NULL) {
+            SDL_GL_DestroyContext(sdlGLContext);
+            sdlGLContext = NULL;
+        }
+        return;
+    }
+
+    if (sdlGLContext != NULL)
+        GpuPresent_DestroyResources();
+
+    if (!CreateSdlPresenter()) {
+        Log_Error("The software presenter could not be created; keeping the GL context so "
+                  "recovery can try again.");
+        return;
+    }
+
+    if (sdlGLContext != NULL) {
+        SDL_GL_DestroyContext(sdlGLContext);
+        sdlGLContext = NULL;
+    }
+}
+
+static void DestroyGlContext(void) {
+    if (sdlGLContext != NULL) {
+        GpuPresent_DestroyResources();
+        SDL_GL_MakeCurrent(sdlWindow, NULL);
+        SDL_GL_DestroyContext(sdlGLContext);
+        sdlGLContext = NULL;
+    }
+}
+
 static void PresentCurrentTexture(bool paced) {
 #ifdef LBA2_FRAME_LIMIT_TEST
     if (s_frameLimitTestBypassPresent) {
@@ -269,12 +477,15 @@ static void PresentCurrentTexture(bool paced) {
     assert(sdlTexture != NULL);
 
     SDL_SetRenderDrawColor(sdlRenderer, 0, 0, 0, 255);
-    SDL_RenderClear(sdlRenderer);
-    SDL_RenderTexture(sdlRenderer, sdlTexture, NULL, NULL);
+    if (!SDL_RenderClear(sdlRenderer) || !SDL_RenderTexture(sdlRenderer, sdlTexture, NULL, NULL))
+        Log_Warn("The software presenter could not draw this frame.\n\tSDL message: %s",
+                 SDL_GetError());
 
     PacePresentIfNeeded(paced);
 
-    SDL_RenderPresent(sdlRenderer);
+    if (!SDL_RenderPresent(sdlRenderer))
+        Log_Warn("The software presenter could not present this frame.\n\tSDL message: %s",
+                 SDL_GetError());
 }
 
 #ifdef LBA2_FRAME_LIMIT_TEST
@@ -372,8 +583,33 @@ bool CreateWindowSurface(U32 resX, U32 resY, bool fullscreen) {
        post-create apply is kept as a fallback for backends that ignore it. */
     windowFullscreenEnabled = fullscreen;
 
+    /* GPU mode is decided before the window exists, because SDL_WINDOW_OPENGL
+       cannot be added afterwards. The attributes must also be set before the
+       window is created, not before the context. */
+    const bool wantGl = GpuPresent_IsRequested() != 0;
+    if (wantGl) {
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+        SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+        SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+        SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
+        /* No depth buffer: stage 1 has none (§3). */
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+#if defined(__ANDROID__)
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#else
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+#endif
+    }
+
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, windowTitle);
+    if (wantGl)
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_OPENGL_BOOLEAN, true);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, resX);
@@ -411,6 +647,27 @@ bool CreateWindowSurface(U32 resX, U32 resY, bool fullscreen) {
                  "\tSDL message: %s",
                  errorMsg);
         windowFullscreenEnabled = false;
+    }
+
+    if (wantGl && CreateGlContext()) {
+        char why[256];
+        /* GPU_EV_OPT_IN then INIT_OK / INIT_FAILED: the contract's §7 table,
+           driven from the one place that knows whether the resources came up. */
+        GpuPresent_Apply(GPU_EV_OPT_IN);
+        if (GpuPresent_InitResources(resX, resY, why, sizeof(why))) {
+            GpuPresent_Apply(GPU_EV_INIT_OK);
+            windowSurfaceResX = resX;
+            windowSurfaceResY = resY;
+            ApplyGameWindowHideSystemCursor();
+            Log_Info("Present: GPU (OpenGL), %ux%u.", resX, resY);
+            return true;
+        }
+        Log_Warn("GPU present unavailable; using the software presenter.\n\t%s", why);
+        GpuPresent_Apply(GPU_EV_INIT_FAILED);
+        DestroyGlContext();
+    } else if (wantGl) {
+        GpuPresent_Apply(GPU_EV_OPT_IN);
+        GpuPresent_Apply(GPU_EV_INIT_FAILED);
     }
 
     sdlRenderer = SDL_CreateRenderer(sdlWindow, NULL);
@@ -500,10 +757,62 @@ bool Window_GetPrimaryDisplayDimensions(U32 *outW, U32 *outH) {
     return true;
 }
 
+/* Put the window back to the size the presenter is still working at, and say so
+   if it did not go: the engine composing at one size into a window of another
+   is the kind of mismatch that looks like a rendering bug for a long time. */
+static void RestoreWindowSize(void) {
+    int gotW = 0;
+    int gotH = 0;
+    if (sdlWindow == NULL)
+        return;
+    SDL_SetWindowSize(sdlWindow, (int)windowSurfaceResX, (int)windowSurfaceResY);
+    SDL_GetWindowSize(sdlWindow, &gotW, &gotH);
+    if (gotW != (int)windowSurfaceResX || gotH != (int)windowSurfaceResY)
+        Log_Warn("The window would not return to %ux%u; it is %dx%d.", windowSurfaceResX,
+                 windowSurfaceResY, gotW, gotH);
+}
+
 bool ResizeWindowSurface(U32 newW, U32 newH) {
     /* No-op if the surface was never created.  Caller should fall through to
        CreateWindowSurface in that case (boot path), not Resize. */
-    if (sdlWindow == NULL || sdlRenderer == NULL) {
+    if (sdlWindow == NULL) {
+        return false;
+    }
+
+    if (Window_IsGlMode()) {
+        char why[256];
+        S32 r;
+        SDL_SetWindowSize(sdlWindow, (int)newW, (int)newH);
+        r = GpuPresent_Resize(newW, newH, why, sizeof(why));
+        if (r == 1) {
+            windowSurfaceResX = newW;
+            windowSurfaceResY = newH;
+            return true;
+        }
+        /* §7 distinguishes these two sharply. A clean rollback keeps the old
+           resolution AND stays in gpu_active, because tearing down known-good
+           resources under transient memory pressure is how a candidate ends up
+           permanently in software. Only a failed rollback goes to recovery. */
+        if (r == 0) {
+            Log_Warn("GPU resize to %ux%u failed; staying at %ux%u.\n\t%s", newW, newH,
+                     windowSurfaceResX, windowSurfaceResY, why);
+            RestoreWindowSize();
+            GpuPresent_Apply(GPU_EV_RESIZE_FAILED_ROLLED_BACK);
+        } else {
+            Log_Error("GPU resize to %ux%u failed AND could not roll back.\n\t%s", newW, newH,
+                      why);
+            /* The window was resized before the presenter was asked to follow,
+               so put it back too. Otherwise the engine composes at the old size
+               into a window that is the new size, and recovery -- which uses
+               the presenter's own dimensions -- rebuilds against a third
+               number. */
+            RestoreWindowSize();
+            GpuPresent_Apply(GPU_EV_RESIZE_FAILED_DIRTY);
+        }
+        return false;
+    }
+
+    if (sdlRenderer == NULL) {
         return false;
     }
 
@@ -538,6 +847,7 @@ bool ResizeWindowSurface(U32 newW, U32 newH) {
 }
 
 void DestroyWindowSurface() {
+    DestroyGlContext();
     if (sdlTexture) {
         SDL_DestroyTexture(sdlTexture);
         sdlTexture = NULL;
@@ -556,29 +866,97 @@ void DestroyWindowSurface() {
 }
 
 void PresentRendererFrame(const void *pixels, U32 pitch) {
-    assert(sdlRenderer != NULL);
-    assert(sdlTexture != NULL);
     assert(pixels != NULL);
 
-    SDL_UpdateTexture(sdlTexture, NULL, pixels, (int)pitch);
+    if (Window_IsGlMode()) {
+        /* A CPU-composited frame in GPU mode -- init, recovery, or fallback.
+           It goes through the SAME context and the same letterbox as a GPU
+           frame, so nothing the player sees or clicks moves when the presenter
+           changes hands mid-session (§1, §7). */
+        U32 outW = 0;
+        U32 outH = 0;
+        Window_GlDrawableSize(&outW, &outH);
+        if (outW != 0 && outH != 0 &&
+            GpuPresent_PresentSoftwareFrame(pixels, pitch, windowSurfaceResX, windowSurfaceResY,
+                                            outW, outH, 1))
+            return;
+
+        /* GL cannot even upload and blit a finished frame -- the context is
+           unusable, or its resources never came up. Presenting nothing is not
+           an option §7 allows, so the session ends on the presenter the engine
+           shipped with, starting with this frame. */
+        Log_Error("The GL context cannot present at all; switching to the software "
+                  "presenter for the rest of the session.");
+        GpuPresent_Apply(GPU_EV_RECOVERY_EXHAUSTED);
+        GpuPresent_Apply(GPU_EV_INIT_FAILED);
+        Window_FallBackToSoftwarePresenter();
+    }
+
+    if ((sdlRenderer == NULL || sdlTexture == NULL) && !CreateSdlPresenter()) {
+        /* Nothing can present this frame; the error is already logged. The
+           next frame calls CreateSdlPresenter again, so a transient failure
+           costs frames rather than the session. */
+        return;
+    }
+
+    if (!SDL_UpdateTexture(sdlTexture, NULL, pixels, (int)pitch)) {
+        /* Presenting the texture now would put its previous contents on screen
+           and call it this frame. Skip it; the next frame uploads again. */
+        Log_Warn("Unable to upload the frame to the SDL texture.\n\tSDL message: %s",
+                 SDL_GetError());
+        return;
+    }
     PresentCurrentTexture(true);
 }
 
+bool Window_UsesStagingPresent(void) {
+    /* The zero-copy path locks an SDL streaming texture, which exists only
+       under the SDL renderer. Android already staged for its own reason (an
+       MTE-tagged pointer that goes stale between frames); GPU mode stages
+       because there is no SDL texture to lock at all. */
+#if defined(__ANDROID__)
+    return true;
+#else
+    return Window_IsGlMode();
+#endif
+}
+
 bool LockRendererTexture(void **pixels, int *pitch) {
-    assert(sdlRenderer != NULL);
-    assert(sdlTexture != NULL);
     assert(pixels != NULL);
     assert(pitch != NULL);
 
+    if (Window_IsGlMode())
+        return false; /* callers must use the staging path; see above */
+
+    assert(sdlRenderer != NULL);
+    assert(sdlTexture != NULL);
     return SDL_LockTexture(sdlTexture, NULL, pixels, pitch);
 }
 
 void UnlockAndPresentRendererTexture() {
+    if (Window_IsGlMode())
+        return; /* nothing was locked */
+
     assert(sdlRenderer != NULL);
     assert(sdlTexture != NULL);
-
     SDL_UnlockTexture(sdlTexture);
     PresentCurrentTexture(true);
+}
+
+/* Compose and present one gameplay frame on the GPU. Returns false when the
+   frame did not reach the screen, and the caller must then present it through
+   the software path IN THE SAME CALL -- §7 requires the software frame on the
+   first present request after the failure, not after a recovery attempt. */
+bool Window_GlPresentFrame(const void *log8, const U32 *paletteArgb) {
+    U32 outW = 0;
+    U32 outH = 0;
+    if (!Window_IsGlMode())
+        return false;
+    Window_GlDrawableSize(&outW, &outH);
+    if (outW == 0 || outH == 0)
+        return false;
+    return GpuPresent_ComposeAndPresent(log8, paletteArgb, windowSurfaceResX, windowSurfaceResY,
+                                        outW, outH, 1) != 0;
 }
 
 /* Map a window pixel to a framebuffer pixel via SDL's logical presentation (set
@@ -589,7 +967,36 @@ void WindowToSurfaceCoords(S32 windowX, S32 windowY, S32 *surfaceX, S32 *surface
     assert(surfaceX != NULL);
     assert(surfaceY != NULL);
 
-    if ((sdlRenderer == NULL) || (windowSurfaceResX == 0) || (windowSurfaceResY == 0)) {
+    if ((windowSurfaceResX == 0) || (windowSurfaceResY == 0)) {
+        *surfaceX = windowX;
+        *surfaceY = windowY;
+        return;
+    }
+
+    if (Window_IsGlMode()) {
+        /* §4: the GPU path has no SDL_Renderer to ask, so it takes over both
+           directions. PRESENT_RECT replicates SDL's geometry bit for bit and
+           tests/present_rect pins the two together over the §8 matrix, so the
+           mouse does not move when the presenter changes hands. */
+        U32 outW = 0;
+        U32 outH = 0;
+        T_PresentRect rect;
+        float dpiX = 1.0f;
+        float dpiY = 1.0f;
+        Window_GlDrawableSize(&outW, &outH);
+        GlDpiScale(&dpiX, &dpiY);
+        if (outW == 0 || outH == 0 ||
+            !GpuPresent_GetPresentRect(outW, outH, &rect)) {
+            *surfaceX = windowX;
+            *surfaceY = windowY;
+            return;
+        }
+        PresentRect_WindowToSurface(&rect, windowSurfaceResX, windowSurfaceResY, dpiX, dpiY,
+                                    (float)windowX, (float)windowY, surfaceX, surfaceY);
+        return;
+    }
+
+    if (sdlRenderer == NULL) {
         *surfaceX = windowX;
         *surfaceY = windowY;
         return;
@@ -637,7 +1044,13 @@ void SetWindowFullscreen(bool fullscreen) {
         return;
     }
 
-    if ((sdlRenderer != NULL) && (sdlTexture != NULL)) {
+    if (Window_IsGlMode()) {
+        U32 outW = 0;
+        U32 outH = 0;
+        Window_GlDrawableSize(&outW, &outH);
+        if (outW != 0 && outH != 0)
+            GpuPresent_RepaintWindow(outW, outH);
+    } else if ((sdlRenderer != NULL) && (sdlTexture != NULL)) {
         PresentCurrentTexture(false); /* event repaint: never paced */
     }
 }
@@ -666,6 +1079,11 @@ bool Window_SupportsWindowedMode(void) {
 }
 
 void Window_SetVSync(int enabled) {
+    s_vsyncRequested = enabled ? 1 : 0;
+    if (Window_IsGlMode()) {
+        SDL_GL_SetSwapInterval(enabled ? 1 : 0);
+        return;
+    }
     if (sdlRenderer != NULL) {
         SDL_SetRenderVSync(sdlRenderer, enabled ? 1 : 0);
     }
@@ -702,9 +1120,15 @@ void HandleEventsWindow(const void *event) {
         AppFocusAudio_OnChange(false);
         break;
     case SDL_EVENT_WINDOW_RESIZED:
-        if ((sdlRenderer != NULL) && (sdlTexture != NULL)
+        if (Window_IsGlMode()) {
+            U32 outW = 0;
+            U32 outH = 0;
+            Window_GlDrawableSize(&outW, &outH);
+            if (outW != 0 && outH != 0)
+                GpuPresent_RepaintWindow(outW, outH); /* event repaint: never paced */
+        } else if ((sdlRenderer != NULL) && (sdlTexture != NULL)
 #ifdef LBA2_FRAME_LIMIT_TEST
-            || s_frameLimitTestBypassPresent
+                   || s_frameLimitTestBypassPresent
 #endif
         ) {
             PresentCurrentTexture(false); /* event repaint: never paced */

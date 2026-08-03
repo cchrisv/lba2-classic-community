@@ -15,6 +15,9 @@
 #include "CONSOLE/CONSOLE.H"
 #include "EXIT_SCREEN.H"
 #include "PERFTRACE.H"
+#include "GPU_OVERLAY_LUT.H"
+#include "GPU_VERIFY.H"
+#include <GL/GPU_PRESENT.H>
 #include "TOUCH_INPUT.H"
 #include <SYSTEM/DISCIMG.H>
 #include <SYSTEM/LOG.H>
@@ -3136,12 +3139,37 @@ int main(int argc, char *argv[]) {
     /* Console hooks: keyboard toggle/input interception + final-frame overlay compositing. */
     SetEventFilter(Console_FeedEvent);
     SetPrePresentCallback(Console_PrePresent);
+    /* Capture products and the acceptance gates observe frames from here, after
+       the present, so they see what the player saw and LIB386 stays free of
+       both. */
+    SetPostPresentCallback(GpuVerify_OnPresent);
 
     /* Touch virtual gamepad (Android / mobile). Init before Perftrace so
        timing callbacks nest correctly. No-op on non-Android builds. */
     TouchOverlay_Init();
     if (TouchOverlay_IsActive())
         SetOverlayPrePresentCallback(TouchOverlay_Render);
+
+    /* research/P3-composition-contract-v6.md §10: every (alpha, src) combination
+       the overlays can draw must have a lookup table, "enumerated and asserted
+       at init". Both overlays are registered by now, so this is the first point
+       at which the whole draw path is known. A failure costs GPU overlay
+       composition for the session, not the run. */
+    {
+        char lutWhy[192];
+        if (GpuOverlayLut_Init(lutWhy, sizeof(lutWhy))) {
+            /* The same two overlays, described for the GPU. Registered here and
+               not in InitAdeline because the providers ARE the console and the
+               touch layer, and this is where both are known to exist. */
+            GpuPresent_SetOverlayProviders(Console_GetGpuPanel, TouchOverlay_GetGpuMask,
+                                           GpuOverlayLut_Table(), GPU_OVERLAY_LUT_WIDTH,
+                                           GPU_OVERLAY_LUT_ROWS);
+        } else {
+            Log_Error("Overlay blend tables do not cover the draw path; GPU overlay "
+                      "composition is disabled for this session.\n\t%s",
+                      lutWhy);
+        }
+    }
 
     /* Perftrace: ring-buffer per-frame timing capture; off by default, opt-in
        via the `perftrace` console verb. See docs/PERFTRACE.md. */

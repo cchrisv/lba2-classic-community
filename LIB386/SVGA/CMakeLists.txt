@@ -10,6 +10,9 @@ set(SOURCES_FILES_ASM AFFSTR.CPP BLITBOXF.CPP BOX.CPP CALCMASK.CPP CLIP.CPP CLRB
         SCALESPT.CPP)
 
 add_library(svg ${SOURCES_FILES} ${SOURCES_FILES_ASM})
+# gpupresent is a link-time sibling, not a dependency: SDL.CPP calls into it
+# but LIB386/GL calls back into WINDOW.CPP, so the two are resolved together at
+# the executable rather than layered.
 target_link_libraries(svg PUBLIC sys ${LBA2_SDL3_TARGET})
 target_compile_definitions(svg PRIVATE SDL_DISABLE_OLD_NAMES)
 

@@ -1,5 +1,9 @@
 #include "CONSOLE.H"
 #include "CHEATCOD.H"
+#include "CONSOLE_PANEL.H"
+#include "GPU_OVERLAY_LUT.H"
+
+#include <GL/GPU_OVERLAY.H>
 #include <ctype.h>
 
 #include <stdarg.h>
@@ -170,6 +174,8 @@ static void console_set_os_cursor(int on) {
  * one-frame input suppression. Shared by Toggle (close), Close, and the screenshot
  * path so the reset lives in one place. Does not touch s_console_open; callers own
  * the open flag. The set/stop calls are no-ops when already off. */
+static void FreePanelOps(void);
+
 static void console_teardown(void) {
     console_set_text_input(0);
     console_set_os_cursor(0);
@@ -177,6 +183,9 @@ static void console_teardown(void) {
     free(s_r.buf);
     s_r.buf = NULL;
     s_r.w = 0;
+    /* The op image is sized from s_r; dropping one without the other would
+       leave the next BuildPanelOps writing into a stale allocation. */
+    FreePanelOps();
     input_clear();
     s_just_closed = 1;
 }
@@ -1062,39 +1071,8 @@ static void utf8_to_cp437(const char *src, char *dst, size_t dstsz) {
     dst[o] = '\0';
 }
 
-/* Palette-independent RGB for the reserved console inks (see CONSOLE_COL_*). Any
- * other ink is drawn from the scene palette by the compositor; only these
- * reserved values resolve here, so "warn is yellow" / "banner is cyan" holds in
- * every scene. */
-static void console_fixed_rgb(U8 idx, U8 *r, U8 *g, U8 *b) {
-    switch (idx) {
-    case CONSOLE_COL_BANNER:
-        *r = 90;
-        *g = 215;
-        *b = 220;
-        break; /* cyan (matches the terminal sink's bookend colour) */
-    case CONSOLE_COL_DEBUG:
-        *r = 130;
-        *g = 130;
-        *b = 130;
-        break; /* dim grey */
-    case CONSOLE_COL_WARN:
-        *r = 235;
-        *g = 205;
-        *b = 50;
-        break; /* yellow */
-    case CONSOLE_COL_ERROR:
-        *r = 235;
-        *g = 70;
-        *b = 60;
-        break; /* red */
-    default:
-        *r = 255;
-        *g = 255;
-        *b = 255;
-        break;
-    }
-}
+/* Palette-independent RGB for the reserved console inks now lives in
+ * CONSOLE_PANEL.CPP, next to the compositor that is its only consumer. */
 
 /* Record a drawn row (CP437 bytes) into the snapshot used for mouse selection. */
 static void record_row(int rowIdx, const char *cp437, int len) {
@@ -1229,33 +1207,36 @@ static void Console_Draw(void) {
     }
 }
 
-void Console_PrePresent(U32 *frameBuffer, U32 pitch, U32 width, U32 height, const U8 *palette_rgb) {
-    U32 y, x;
-    /* Screenshot without console: PNG is done by game (SavePNG); only PPM here. */
-    if (s_screenshot_path[0] && !s_screenshot_png && frameBuffer && width > 0 && height > 0) {
-        FILE *f = fopen(s_screenshot_path, "wb");
-        if (f) {
-            fprintf(f, "P6\n%u %u\n255\n", width, height);
-            for (U32 row = 0; row < height; row++) {
-                U32 *src = (U32 *)((U8 *)frameBuffer + row * pitch);
-                for (U32 col = 0; col < width; col++) {
-                    U32 p = src[col];
-                    unsigned char r = (unsigned char)((p >> 16) & 0xFF);
-                    unsigned char g = (unsigned char)((p >> 8) & 0xFF);
-                    unsigned char b = (unsigned char)(p & 0xFF);
-                    fputc(r, f);
-                    fputc(g, f);
-                    fputc(b, f);
-                }
-            }
-            fclose(f);
-        }
-        Console_ClearPendingScreenshot();
-        return;
-    }
-    if (!s_console_open || !frameBuffer || !palette_rgb)
-        return;
+/* ---------------------------------------------------------------------------
+ * Composition
+ * ---------------------------------------------------------------------------
+ * The panel is described ONCE, as an op image, and then either applied on the
+ * CPU or uploaded as a texture for the GPU to apply
+ * (research/P3-composition-contract-v6.md §2 -- resolving on the GPU and
+ * reading the frame back to run this code would stall every frame).
+ *
+ * Every pixel of the panel is one of two things: an opaque colour the console
+ * chose (border, selection, ink), or the game image showing through, darkened
+ * by floor(base * 3 / 5). Only the second reads the pixel underneath, and it is
+ * a function of that byte alone -- which is exactly the shape §10 requires, and
+ * why it becomes a table lookup rather than arithmetic on the GPU.
+ */
 
+static U8 *s_panelOps = NULL; /* w * h * 4, RGBA8; A is the op code */
+static U32 s_panelW = 0;
+static U32 s_panelH = 0;
+
+static void FreePanelOps(void) {
+    free(s_panelOps);
+    s_panelOps = NULL;
+    s_panelW = 0;
+    s_panelH = 0;
+}
+
+/* Lay out and draw the panel's own 8-bit image for this frame, sizing it to the
+   framebuffer. Returns 0 if it could not be allocated. Split out of the old
+   Console_PrePresent unchanged. */
+static int PreparePanel(U32 width, U32 height) {
     if (s_r.buf == NULL || s_r.w != width) {
         free(s_r.buf);
         s_r.w = width;
@@ -1265,64 +1246,124 @@ void Console_PrePresent(U32 *frameBuffer, U32 pitch, U32 width, U32 height, cons
             s_r.h = (height < (U32)(CONSOLE_LINE_HEIGHT * 4)) ? height : (U32)(CONSOLE_LINE_HEIGHT * 4);
         s_r.buf = (U8 *)malloc(s_r.w * s_r.h);
         if (!s_r.buf)
-            return;
+            return 0;
     }
 
     Console_Draw();
+    return 1;
+}
 
-    const U8 *borderCol = palette_rgb + (CONSOLE_TEXT_COLOUR * 3);
+/* Turn the drawn panel into the op image. The composition itself lives in
+   CONSOLE_PANEL.CPP so a host test can drive it without a console; this is the
+   adapter from the renderer's private state to that function's inputs. */
+static int BuildPanelOps(const U8 *palette_rgb) {
+    T_ConsolePanelSrc src;
 
-    /* Use byte-based row offset so pitch need not be a multiple of sizeof(U32). */
-    for (y = 0; y < s_r.h; y++) {
-        U32 *dstRow = (U32 *)((U8 *)frameBuffer + y * pitch);
-        U8 *srcRow = s_r.buf + y * s_r.w;
-        /* Per-row selection span (cells in [rs, re) invert). Hoisted out of the x
-         * loop because the row index is constant across the scanline. */
-        int srow = (int)(y / CONSOLE_LINE_HEIGHT);
-        int rs = (srow < s_r.row_count && srow < CONSOLE_MAX_ROWS) ? s_r.row_sel_start[srow] : -1;
-        int re = (rs >= 0) ? s_r.row_sel_end[srow] : -1;
-        for (x = 0; x < s_r.w; x++) {
-            U8 idx = srcRow[x];
-            U32 base = dstRow[x];
-            U8 br = (U8)((base >> 16) & 0xFF);
-            U8 bg = (U8)((base >> 8) & 0xFF);
-            U8 bb = (U8)(base & 0xFF);
-            U8 r, g, b;
-            int scol = ((S32)x >= 8) ? (int)((x - 8) / 8) : -1;
-            int selected = (rs >= 0 && scol >= rs && scol < re);
-
-            /* Bottom border line of the console panel (drawn first so a selection on
-             * the input row can't paint over it). */
-            if (y + 1 == s_r.h) {
-                r = borderCol[0];
-                g = borderCol[1];
-                b = borderCol[2];
-            }
-            /* Selection: inverted block. Selected cells render opaque (paper bright,
-             * glyph dark), so the highlight reads the same over any scene. */
-            else if (selected) {
-                if (idx == 0)
-                    r = g = b = 230; /* selection bar (bright paper) */
-                else
-                    r = g = b = 20; /* selected glyph (dark ink) */
-            } else if (idx == 0) {
-                /* Background: darken underlying game image for a translucent effect. */
-                r = (U8)((br * 3) / 5);
-                g = (U8)((bg * 3) / 5);
-                b = (U8)((bb * 3) / 5);
-            } else if (idx >= CONSOLE_COL_BANNER && idx <= CONSOLE_COL_ERROR) {
-                /* Reserved console inks (banner/severity): fixed RGB. */
-                console_fixed_rgb(idx, &r, &g, &b);
-            } else {
-                /* Text: solid colour from current palette. */
-                const U8 *c = palette_rgb + (idx * 3);
-                r = c[0];
-                g = c[1];
-                b = c[2];
-            }
-            dstRow[x] = ((U32)0xFF << 24) | ((U32)r << 16) | ((U32)g << 8) | b;
+    if (s_panelOps == NULL || s_panelW != s_r.w || s_panelH != s_r.h) {
+        free(s_panelOps);
+        s_panelOps = (U8 *)malloc((size_t)s_r.w * (size_t)s_r.h * 4u);
+        if (s_panelOps == NULL) {
+            s_panelW = 0;
+            s_panelH = 0;
+            return 0;
         }
+        s_panelW = s_r.w;
+        s_panelH = s_r.h;
     }
+
+    src.indexed = s_r.buf;
+    src.w = s_r.w;
+    src.h = s_r.h;
+    src.lineHeight = CONSOLE_LINE_HEIGHT;
+    src.rowCount = s_r.row_count;
+    src.selStart = s_r.row_sel_start;
+    src.selEnd = s_r.row_sel_end;
+    src.selRowCap = CONSOLE_MAX_ROWS;
+    src.paletteRgb = palette_rgb;
+    src.textColour = CONSOLE_TEXT_COLOUR;
+
+    ConsolePanel_BuildOps(&src, s_panelOps);
+    return 1;
+}
+
+void Console_WritePpm(const U32 *frameBuffer, U32 pitch, U32 width, U32 height) {
+    FILE *f;
+    U32 row;
+    U32 col;
+
+    if (!s_screenshot_path[0] || s_screenshot_png || frameBuffer == NULL || width == 0 ||
+        height == 0)
+        return;
+
+    f = fopen(s_screenshot_path, "wb");
+    if (f) {
+        fprintf(f, "P6\n%u %u\n255\n", width, height);
+        for (row = 0; row < height; row++) {
+            const U32 *src = (const U32 *)((const U8 *)frameBuffer + row * pitch);
+            for (col = 0; col < width; col++) {
+                U32 p = src[col];
+                fputc((unsigned char)((p >> 16) & 0xFF), f);
+                fputc((unsigned char)((p >> 8) & 0xFF), f);
+                fputc((unsigned char)(p & 0xFF), f);
+            }
+        }
+        fclose(f);
+    }
+    Console_ClearPendingScreenshot();
+}
+
+S32 Console_HasPendingPpm(void) {
+    return (s_screenshot_path[0] && !s_screenshot_png) ? 1 : 0;
+}
+
+void Console_PrePresent(U32 *frameBuffer, U32 pitch, U32 width, U32 height, const U8 *palette_rgb) {
+    /* Screenshot without console: PNG is done by game (SavePNG); only PPM here.
+       It captures the frame as it arrives -- BEFORE the console draws over it --
+       and returns, which is what §9 calls the pre-overlay product. */
+    if (Console_HasPendingPpm() && frameBuffer && width > 0 && height > 0) {
+        Console_WritePpm(frameBuffer, pitch, width, height);
+        return;
+    }
+    if (!s_console_open || !frameBuffer || !palette_rgb)
+        return;
+
+    if (!PreparePanel(width, height))
+        return;
+    if (!BuildPanelOps(palette_rgb))
+        return;
+    ConsolePanel_ApplyOps(frameBuffer, pitch, s_panelOps, s_panelW, s_panelH);
+}
+
+void Console_ComposeOnly(U32 *frameBuffer, U32 pitch, U32 width, U32 height,
+                         const U8 *palette_rgb) {
+    /* Console_PrePresent without the screenshot branch. §10 is explicit that
+       the reference renderer must be isolated from production side effects,
+       naming this exact hazard: Console_PrePresent consumes and clears a
+       pending screenshot request, so a reference pass that called it would
+       either steal the capture or write it twice. */
+    if (!s_console_open || !frameBuffer || !palette_rgb)
+        return;
+    if (!PreparePanel(width, height))
+        return;
+    if (!BuildPanelOps(palette_rgb))
+        return;
+    ConsolePanel_ApplyOps(frameBuffer, pitch, s_panelOps, s_panelW, s_panelH);
+}
+
+S32 Console_GetGpuPanel(U32 fbWidth, U32 fbHeight, const U8 *palette_rgb, T_GpuOverlayPanel *out) {
+    if (out == NULL || palette_rgb == NULL || fbWidth == 0 || fbHeight == 0)
+        return 0;
+    if (!s_console_open)
+        return 0;
+    if (!PreparePanel(fbWidth, fbHeight))
+        return 0;
+    if (!BuildPanelOps(palette_rgb))
+        return 0;
+
+    out->rgba = s_panelOps;
+    out->w = s_panelW;
+    out->h = s_panelH;
+    return 1;
 }
 
 /* Map a window-space mouse position to a console (row, col) cell. Returns 1 when

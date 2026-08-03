@@ -102,6 +102,10 @@ bool Res_ResolutionIsAutoDerived(void);
    first (call GetCfgPath). */
 bool Res_LoadBootFullscreen(void);
 
+/* The GPU-present choice, read from lba2.cfg's Gpu key before the window is
+ * created (SDL_WINDOW_OPENGL cannot be added later). Defaults to true. */
+bool Res_LoadBootGpu(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <GL/GPU_OVERLAY.H>
 #include <SYSTEM/ADELINE_TYPES.H>
 
 #ifdef __cplusplus
@@ -35,6 +36,20 @@ S32 TouchOverlay_HandleEvent(const void *sdlEvent);
  * the PrePresent chain. Parameters match the PrePresentFn signature. */
 void TouchOverlay_Render(U32 *frameBuffer, U32 pitch, U32 width, U32 height,
                          const U8 *palette_rgb);
+
+/* Hand the GPU compositor the pixel classification and the pressed vector
+ * (research/P3-composition-contract-v6.md §2: the overlays composite on the
+ * GPU, because resolving there and reading back to run these callbacks stalls
+ * every frame). Returns 0 -- and the GPU path then skips the touch overlay --
+ * when the overlay is hidden, or when the classification could not be built.
+ *
+ * The mask is cached at the current framebuffer size and rebuilt on a
+ * resolution change, so this is cheap enough to call every frame. */
+S32 TouchOverlay_GetGpuMask(U32 fbWidth, U32 fbHeight, T_GpuOverlayMask *out);
+
+/* Drop the cached classification (shutdown, and before a resolution change if
+ * the caller wants the memory back early). Safe to call twice. */
+void TouchOverlay_FreeMask(void);
 
 /* Whether the overlay is currently visible and accepting input. Toggled at
  * runtime by TouchOverlay_Enable / TouchOverlay_Disable. */

@@ -1,4 +1,4 @@
-#include "GPU_PRESENT_STATE.H"
+#include <SYSTEM/GPU_PRESENT_STATE.H>
 
 /* research/P3-composition-contract-v6.md §7. See the header for why the two
    non-obvious rules (clean-rollback stays active; fallback is terminal) are

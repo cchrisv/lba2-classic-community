@@ -1,6 +1,7 @@
 #ifndef CONSOLE_H
 #define CONSOLE_H
 
+#include <GL/GPU_OVERLAY.H>
 #include <SYSTEM/ADELINE_TYPES.H>
 #include <stddef.h> /* size_t */
 
@@ -41,6 +42,38 @@ void Console_PrintColored(int colour, const char *fmt, ...);
 
 /** Called from video layer pre-present callback. Overlays console onto ARGB frameBuffer if open. */
 void Console_PrePresent(U32 *frameBuffer, U32 pitch, U32 width, U32 height, const U8 *palette_rgb);
+
+/** Composite the console onto an ARGB framebuffer and nothing else -- no
+ *  screenshot handling. The CPU reference the GPU composite is compared
+ *  against (research/P3-composition-contract-v6.md §10: "the reference renderer
+ *  must be isolated from production side effects -- Console_PrePresent consumes
+ *  and clears a pending screenshot request, so the reference path must not
+ *  invoke it twice"). */
+void Console_ComposeOnly(U32 *frameBuffer, U32 pitch, U32 width, U32 height,
+                         const U8 *palette_rgb);
+
+/** Hand the GPU compositor the console panel as an op image, anchored at the
+ *  framebuffer origin (research/P3-composition-contract-v6.md §2: the overlays
+ *  composite on the GPU, since resolving there and reading back to run
+ *  Console_PrePresent would stall every frame).
+ *
+ *  Returns 0 when the console is closed or the panel could not be built. The
+ *  panel's own drawing -- text layout, selection spans, cursor blink -- happens
+ *  here exactly as it does on the software path; what does NOT happen is the
+ *  screenshot handling, which stays in Console_PrePresent. §10 is explicit that
+ *  the reference renderer must not consume the pending screenshot twice. */
+S32 Console_GetGpuPanel(U32 fbWidth, U32 fbHeight, const U8 *palette_rgb, T_GpuOverlayPanel *out);
+
+/** Is a pre-overlay PPM capture pending? The GPU presenter asks before taking
+ *  the readback that would satisfy it, so a frame with nothing to capture never
+ *  reads back (§10's readback policy). */
+S32 Console_HasPendingPpm(void);
+
+/** Write the pending pre-overlay PPM from the given ARGB image and clear the
+ *  request. §9's "pre-overlay ARGB" product: on the software path the caller is
+ *  Console_PrePresent with the incoming frame; on the GPU path it is the
+ *  presenter with the base-resolve target read back in capture mode. */
+void Console_WritePpm(const U32 *frameBuffer, U32 pitch, U32 width, U32 height);
 
 /** Event filter: call from ManageEvents. Returns 1 if event was consumed (toggle or console input). */
 int Console_FeedEvent(const void *sdlEvent);
