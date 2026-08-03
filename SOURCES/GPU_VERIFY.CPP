@@ -31,10 +31,12 @@ static U32 s_prevCpuCallbacks = 0;
 static U32 s_prevGpuFrames = 0;
 static U32 s_prevPanelComposites = 0;
 static U32 s_prevMaskComposites = 0;
-/* Whether the route was set up with the overlays on. When it was, a measured
-   frame that composited neither of them is a frame the GPU did not do the work
-   for, however well its pixels compare. */
-static S32 s_expectOverlays = 0;
+/* What was on screen when the frame was measured, asked per frame rather than
+   remembered from when verification was armed: the console can be opened or
+   closed and the touch layer shown or hidden while a route runs, and the two
+   are independent -- a console-only desktop route has no touch mask to
+   composite and a touch-only Android one has no console panel. Requiring both
+   would fail two legitimate production configurations. */
 static char s_dir[512] = "";
 static S32 s_lossEach = 0;
 static S32 s_modeWalk = 0;
@@ -249,7 +251,6 @@ S32 GpuVerify_Arm(const char *dir, U32 count, U32 stride, S32 mode) {
     s_prevGpuFrames = GpuPresent_GpuFrameCount();
     s_prevPanelComposites = GpuPresent_GpuPanelCompositeCount();
     s_prevMaskComposites = GpuPresent_GpuMaskCompositeCount();
-    s_expectOverlays = (Console_IsOpen() || TouchOverlay_IsActive()) ? 1 : 0;
     /* So the FIRST verified frame has a window shot too. Without this the
        earliest comparison would silently skip the on-screen check, which is
        exactly the check that catches an orientation error. */
@@ -263,30 +264,31 @@ S32 GpuVerify_Arm(const char *dir, U32 count, U32 stride, S32 mode) {
 
 /* Does the WINDOW show the composite, the right way up, in the right place?
  *
- * The composite target is compared against the CPU byte for byte elsewhere;
- * this asks the different question of whether that image reached the screen
- * correctly. It samples framebuffer pixels, maps each to its on-screen position
- * through the same letterbox rect the input transform uses, and requires the
- * pixel there to be the one the composite holds.
+ * Byte-exactness of the composite target says the GPU produced the right image.
+ * It says nothing about what happened between that target and the glass --
+ * orientation, scale, sampling -- and the first version of this presenter drew
+ * the picture upside down while every byte comparison passed. So the drawable
+ * is read before the swap and compared against the composite.
+ *
+ * IN THE SCREEN'S DIRECTION, not the framebuffer's. For each sampled screen
+ * pixel inside the picture, this computes the texel that NEAREST sampling picks
+ * for it -- floor(u * width), the rule the GPU applied -- and compares exactly.
+ * That works at any scale, magnified or shrunk, which is why there is no longer
+ * a case where the check quietly declines to run. Going the other way (from a
+ * framebuffer pixel to "its" screen pixel) is only well defined when the
+ * picture is magnified, and the earlier version of this function passed
+ * silently whenever it was not.
  *
  * WHAT IT PROVES AND WHAT IT DOES NOT. The expected on-screen position comes
- * from the same PresentRect_Letterbox the blit used, so a wrong rectangle
- * computed by that function would move both together and pass -- placement is
- * proved instead by tests/present_rect, which pins that function to SDL's own
- * geometry bit for bit across the §8 matrix. What this adds is everything
- * BETWEEN the composite and the glass: orientation, the scale, the sampling,
- * and (via the bar samples below) a picture drawn larger than its rectangle.
+ * from the same PresentRect_Letterbox the blit used, so a rectangle that
+ * function computed wrongly would move both together. Placement is proved
+ * instead by tests/present_rect, which pins that function to SDL's own geometry
+ * bit for bit across the §8 matrix. What this adds is everything between the
+ * composite and the glass, plus -- via the bar samples -- a picture drawn
+ * outside its rectangle.
  *
- * The comparison is exact only where the picture is magnified, so a shrunk
- * presentation is reported as UNMEASURED rather than passed, and the threshold
- * is a mismatch rate rather than every sample: an orientation error flips every
- * sample and a scale error moves nearly all of them, while a half-pixel
- * sampling difference moves a handful.
- *
- * It exists because the first version of the composite pass presented the
- * picture upside down and every byte-exact comparison of the target passed --
- * DESIGN.md §10's rule, learned again. */
-/* 1 = the window matched, 0 = it did not, -1 = there was nothing to check. */
+ * Returns 1 if the window matched, 0 if it did not. There is no third answer:
+ * a capture that could not be taken is a failure, not an abstention. */
 static S32 CheckWindowMatchesComposite(U32 w, U32 h) {
     U32 *shot = NULL;
     U32 shotW = 0;
@@ -298,65 +300,82 @@ static S32 CheckWindowMatchesComposite(U32 w, U32 h) {
     U32 ix;
 
     /* Ownership of the buffer transfers here, so every path below frees it. */
-    if (!GpuPresent_TakeWindowCapture(&shot, &shotW, &shotH))
-        return -1; /* the read failed, or nothing was armed */
-    if (shot == NULL || shotW == 0 || shotH == 0) {
+    if (!GpuPresent_TakeWindowCapture(&shot, &shotW, &shotH) || shot == NULL || shotW == 0 ||
+        shotH == 0) {
+        Report("gate1: frame %u SCREEN FAIL -- the drawable could not be read",
+               (unsigned)s_frameIndex);
         free(shot);
-        return -1;
+        return 0;
     }
-    if (!GpuPresent_GetPresentRect(shotW, shotH, &rect) || rect.w < (float)w ||
-        rect.h < (float)h) {
-        /* Shrunk: one window pixel covers more than one framebuffer pixel and
-           an exact sample is not defined. Reported as unmeasured rather than
-           quietly passed. */
+    if (!GpuPresent_GetPresentRect(shotW, shotH, &rect) || rect.w <= 0.0f || rect.h <= 0.0f) {
+        Report("gate1: frame %u SCREEN FAIL -- no present rect for a %ux%u drawable",
+               (unsigned)s_frameIndex, shotW, shotH);
         free(shot);
-        return -1;
+        return 0;
     }
 
-    /* A grid, deliberately including the corners, because an inverted image
-       agrees with itself along the middle row. */
-    for (iy = 0; iy < 16; iy++) {
-        for (ix = 0; ix < 16; ix++) {
-            const S32 sx = (S32)((U32)ix * (w - 1) / 15u);
-            const S32 sy = (S32)((U32)iy * (h - 1) / 15u);
-            float wx = 0.0f;
-            float wy = 0.0f;
-            S32 px;
-            S32 py;
-            PresentRect_SurfaceToWindow(&rect, w, h, 1.0f, 1.0f, sx, sy, &wx, &wy);
-            px = (S32)wx;
-            py = (S32)wy;
-            if (px < 0 || py < 0 || (U32)px >= shotW || (U32)py >= shotH)
+    /* A grid over the picture's on-screen extent, deliberately including its
+       corners: an inverted image agrees with itself along the middle row. */
+    for (iy = 0; iy < 24; iy++) {
+        for (ix = 0; ix < 24; ix++) {
+            const float px = rect.x + (rect.w - 1.0f) * ((float)ix / 23.0f);
+            const float py = rect.y + (rect.h - 1.0f) * ((float)iy / 23.0f);
+            const S32 sxWin = (S32)px;
+            const S32 syWin = (S32)py;
+            S32 tx;
+            S32 ty;
+
+            if (sxWin < 0 || syWin < 0 || (U32)sxWin >= shotW || (U32)syWin >= shotH)
                 continue;
+
+            /* The texel NEAREST sampling reads for this screen pixel's centre:
+               the same floor(u * size) the GPU performed. */
+            tx = (S32)((((float)sxWin + 0.5f) - rect.x) * (float)w / rect.w);
+            ty = (S32)((((float)syWin + 0.5f) - rect.y) * (float)h / rect.h);
+            if (tx < 0)
+                tx = 0;
+            else if ((U32)tx >= w)
+                tx = (S32)w - 1;
+            if (ty < 0)
+                ty = 0;
+            else if ((U32)ty >= h)
+                ty = (S32)h - 1;
+
             sampled++;
-            if ((shot[(size_t)py * shotW + (size_t)px] & 0x00FFFFFFu) !=
-                (s_gpuComposite[(size_t)sy * w + (size_t)sx] & 0x00FFFFFFu))
+            if ((shot[(size_t)syWin * shotW + (size_t)sxWin] & 0x00FFFFFFu) !=
+                (s_gpuComposite[(size_t)ty * w + (size_t)tx] & 0x00FFFFFFu))
                 wrong++;
         }
     }
 
-    /* The letterbox bars must be the clear colour, which is one thing about
-       placement this check CAN establish independently of the rect: a picture
-       drawn too large spills into them. */
+    /* The letterbox bars must be the clear colour. This is the one thing about
+       placement the check can establish without reusing the rect: a picture
+       drawn larger than its rectangle spills into them. */
     if (rect.x >= 2.0f) {
         const size_t mid = (size_t)(shotH / 2) * shotW;
         if ((shot[mid] & 0x00FFFFFFu) != 0u || (shot[mid + (size_t)shotW - 1] & 0x00FFFFFFu) != 0u)
-            wrong += sampled; /* force a failure; the bars are not clear */
+            wrong += sampled + 1u;
     }
     if (rect.y >= 2.0f) {
         const size_t col = (size_t)(shotW / 2);
         if ((shot[col] & 0x00FFFFFFu) != 0u ||
             (shot[(size_t)(shotH - 1) * shotW + col] & 0x00FFFFFFu) != 0u)
-            wrong += sampled;
+            wrong += sampled + 1u;
     }
 
     free(shot);
 
-    if (sampled == 0)
-        return -1;
+    if (sampled == 0) {
+        Report("gate1: frame %u SCREEN FAIL -- the present rect covered no drawable pixel",
+               (unsigned)s_frameIndex);
+        return 0;
+    }
+    /* A rate, not every sample: the picture's own edge texels can straddle a
+       screen pixel where the scale is fractional, which moves a handful. An
+       orientation error moves nearly all of them and a scale error most. */
     if (wrong * 100u > sampled * 5u) {
-        Report("gate1: frame %u SCREEN FAIL -- %u of %u sampled points on the window do not "
-               "match the composite (rect %.1f,%.1f %.1fx%.1f in %ux%u)",
+        Report("gate1: frame %u SCREEN FAIL -- %u of %u sampled screen pixels do not match the "
+               "composite (rect %.1f,%.1f %.1fx%.1f in %ux%u)",
                (unsigned)s_frameIndex, (unsigned)wrong, (unsigned)sampled, rect.x, rect.y, rect.w,
                rect.h, shotW, shotH);
         return 0;
@@ -537,11 +556,16 @@ void GpuVerify_OnPresent(void) {
                    (unsigned)s_frameIndex);
             traceOk = 0;
         }
-        if (s_expectOverlays && (panels <= panelBefore || masks <= maskBefore)) {
-            Report("gate1: frame %u TRACE FAIL -- the overlays were active but the GPU "
-                   "composited panel=%u mask=%u since the last measured frame",
-                   (unsigned)s_frameIndex, (unsigned)(panels - panelBefore),
-                   (unsigned)(masks - maskBefore));
+        if (Console_IsOpen() && panels <= panelBefore) {
+            Report("gate1: frame %u TRACE FAIL -- the console is open but the GPU composited "
+                   "no panel since the last measured frame",
+                   (unsigned)s_frameIndex);
+            traceOk = 0;
+        }
+        if (TouchOverlay_IsActive() && masks <= maskBefore) {
+            Report("gate1: frame %u TRACE FAIL -- the touch overlay is active but the GPU "
+                   "composited no mask since the last measured frame",
+                   (unsigned)s_frameIndex);
             traceOk = 0;
         }
         s_prevGpuFrames = gpuFrames;
@@ -556,13 +580,9 @@ void GpuVerify_OnPresent(void) {
     screenOk = CheckWindowMatchesComposite(w, h);
 
     s_compared++;
-    /* screenOk is tri-state: 1 checked, 0 wrong, -1 nothing to check. Only 0
-       is a failure -- a shrunk presentation cannot be sampled exactly and is
-       reported as unmeasured rather than either passed or failed. */
-    if (baseDiff == 0 && compDiff == 0 && traceOk && screenOk != 0) {
-        Report("gate1: frame %u %ux%u palette %08X PASS (1a and 1b byte-exact, screen %s)",
-               (unsigned)s_frameIndex, w, h, (unsigned)PaletteFingerprint(paletteLut),
-               (screenOk > 0) ? "checked" : "unmeasured");
+    if (baseDiff == 0 && compDiff == 0 && traceOk && screenOk) {
+        Report("gate1: frame %u %ux%u palette %08X PASS (1a and 1b byte-exact, screen checked)",
+               (unsigned)s_frameIndex, w, h, (unsigned)PaletteFingerprint(paletteLut));
     } else {
         char path[600];
         s_failed++;
@@ -571,7 +591,7 @@ void GpuVerify_OnPresent(void) {
                (unsigned)s_frameIndex, w, h, (unsigned)baseDiff, (unsigned)baseFx,
                (unsigned)baseFy, (unsigned)baseDelta, (unsigned)compDiff, (unsigned)fx,
                (unsigned)fy, (unsigned)delta, traceOk ? "ok" : "FAILED",
-               (screenOk > 0) ? "checked" : ((screenOk == 0) ? "FAILED" : "unmeasured"));
+               screenOk ? "ok" : "FAILED");
         snprintf(path, sizeof(path), "%s/frame%u-gpu-base.ppm", s_dir, (unsigned)s_frameIndex);
         WritePpm(path, s_gpuBase, w, h);
         snprintf(path, sizeof(path), "%s/frame%u-gpu-composite.ppm", s_dir,

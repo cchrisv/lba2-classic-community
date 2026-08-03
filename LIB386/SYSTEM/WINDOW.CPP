@@ -341,7 +341,9 @@ static bool CreateGlContext(void) {
         sdlGLContext = NULL;
         return false;
     }
-    SDL_GL_SetSwapInterval(1);
+    /* The player's choice, not a hardcoded 1: a context recreated by recovery
+       would otherwise silently turn vsync back on. */
+    SDL_GL_SetSwapInterval(s_vsyncRequested ? 1 : 0);
     return true;
 }
 
@@ -371,6 +373,11 @@ static bool CreateSdlPresenter(void) {
             Log_Error("Unable to create the SDL streaming texture at %ux%u.\n"
                       "\tSDL message: %s",
                       windowSurfaceResX, windowSurfaceResY, SDL_GetError());
+            /* Do not leave half a presenter behind: a live renderer with no
+               texture is a state every other function here would have to know
+               about. The next frame retries from nothing. */
+            SDL_DestroyRenderer(sdlRenderer);
+            sdlRenderer = NULL;
             return false;
         }
         SDL_SetTextureScaleMode(sdlTexture, SDL_SCALEMODE_NEAREST);
@@ -408,9 +415,11 @@ void Window_FallBackToSoftwarePresenter(void) {
        mutually exclusive -- an SDL renderer creates its own GL context on the
        same window -- so the GL one goes before the other arrives.
 
-       This is what makes "no state presents nothing" true rather than hoped
-       for: whatever else has failed, the window ends up with a presenter that
-       works, and it is the one the engine shipped with. */
+       This is the last resort, not a guarantee: if SDL cannot give us a
+       renderer either, nothing in this process can put pixels on the window and
+       the failure is logged rather than papered over. What it does remove is
+       the case that actually happened -- GL gone, and the code path that was
+       supposed to cope asserting on a renderer nobody had created. */
     if (sdlGLContext != NULL) {
         GpuPresent_DestroyResources();
         SDL_GL_MakeCurrent(sdlWindow, NULL);
@@ -748,6 +757,12 @@ bool ResizeWindowSurface(U32 newW, U32 newH) {
         } else {
             Log_Error("GPU resize to %ux%u failed AND could not roll back.\n\t%s", newW, newH,
                       why);
+            /* The window was resized before the presenter was asked to follow,
+               so put it back too. Otherwise the engine composes at the old size
+               into a window that is the new size, and recovery -- which uses
+               the presenter's own dimensions -- rebuilds against a third
+               number. */
+            SDL_SetWindowSize(sdlWindow, (int)windowSurfaceResX, (int)windowSurfaceResY);
             GpuPresent_Apply(GPU_EV_RESIZE_FAILED_DIRTY);
         }
         return false;
@@ -833,10 +848,20 @@ void PresentRendererFrame(const void *pixels, U32 pitch) {
         Window_FallBackToSoftwarePresenter();
     }
 
-    if ((sdlRenderer == NULL || sdlTexture == NULL) && !CreateSdlPresenter())
-        return; /* nothing can present; the error is already logged */
+    if ((sdlRenderer == NULL || sdlTexture == NULL) && !CreateSdlPresenter()) {
+        /* Nothing can present this frame; the error is already logged. The
+           next frame calls CreateSdlPresenter again, so a transient failure
+           costs frames rather than the session. */
+        return;
+    }
 
-    SDL_UpdateTexture(sdlTexture, NULL, pixels, (int)pitch);
+    if (!SDL_UpdateTexture(sdlTexture, NULL, pixels, (int)pitch)) {
+        /* Presenting the texture now would put its previous contents on screen
+           and call it this frame. Skip it; the next frame uploads again. */
+        Log_Warn("Unable to upload the frame to the SDL texture.\n\tSDL message: %s",
+                 SDL_GetError());
+        return;
+    }
     PresentCurrentTexture(true);
 }
 

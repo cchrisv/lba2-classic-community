@@ -333,7 +333,14 @@ static S32 AllocTexture(GLuint *tex, GLenum format, U32 w, U32 h, const void *pi
     DrainGlErrors(); /* so the check below reports THIS allocation */
     glTexImage2D(GL_TEXTURE_2D, 0, (GLint)format, (GLsizei)w, (GLsizei)h, 0, format,
                  GL_UNSIGNED_BYTE, pixels);
-    return (glGetError() == GL_NO_ERROR) ? 1 : 0;
+    if (glGetError() != GL_NO_ERROR) {
+        /* Drop the name too. Leaving it behind would let a later
+           InitResources see a non-zero handle, skip the allocation, and build
+           on the object that just failed. */
+        DropTexture(tex);
+        return 0;
+    }
+    return 1;
 }
 
 static GLuint CompileShader(GLenum type, const char *src, char *why, U32 whyLen) {
@@ -1157,13 +1164,22 @@ S32 GpuPresent_PresentSoftwareFrame(const void *argb, U32 pitch, U32 fbW, U32 fb
 }
 
 void GpuPresent_ServiceRecovery(void) {
+    static S32 s_inRecovery = 0;
     char why[256];
 
     if (GpuPresent_Current() != GPU_PRESENT_RECOVERING)
         return;
+    /* Recovery tears the context down and builds it back up, and the calls it
+       makes to do that can reach code that presents. Re-entering here would
+       destroy resources a nested caller is in the middle of using. §6 says one
+       context on the main thread; this says once at a time as well. */
+    if (s_inRecovery)
+        return;
+    s_inRecovery = 1;
 
     if (s_recoveryBackoff > 0) {
         s_recoveryBackoff--;
+        s_inRecovery = 0;
         return;
     }
     s_recoveryBackoff = GPU_RECOVERY_FRAMES_BETWEEN;
@@ -1173,12 +1189,21 @@ void GpuPresent_ServiceRecovery(void) {
 
     /* Cheapest first: the resources, on the context we already have. Corrupted
        or half-created resources are the common case, and rebuilding them does
-       not disturb a context that is working. */
-    if (Window_GlHasContext() && GpuPresent_InitResources(s_fbW, s_fbH, why, sizeof(why))) {
-        GpuPresent_Apply(GPU_EV_RECOVERED);
-        s_recoveryAttempts = 0;
-        s_recoveryBackoff = 0;
-        return;
+       not disturb a context that is working.
+
+       DestroyResources first, because InitResources only creates objects whose
+       names are zero -- without this it would keep the very object that failed
+       and report a recovery that had not happened, and the next present would
+       fail again, forever. */
+    if (Window_GlHasContext()) {
+        GpuPresent_DestroyResources();
+        if (GpuPresent_InitResources(s_fbW, s_fbH, why, sizeof(why))) {
+            GpuPresent_Apply(GPU_EV_RECOVERED);
+            s_recoveryAttempts = 0;
+            s_recoveryBackoff = 0;
+            s_inRecovery = 0;
+            return;
+        }
     }
 
     /* Then the context itself, which is what a real loss takes away. */
@@ -1186,6 +1211,7 @@ void GpuPresent_ServiceRecovery(void) {
         GpuPresent_Apply(GPU_EV_RECOVERED);
         s_recoveryAttempts = 0;
         s_recoveryBackoff = 0;
+        s_inRecovery = 0;
         return;
     }
 
@@ -1200,6 +1226,7 @@ void GpuPresent_ServiceRecovery(void) {
         s_recoveryBackoff = 0;
         Window_FallBackToSoftwarePresenter();
     }
+    s_inRecovery = 0;
 }
 
 U32 GpuPresent_RecoveryAttemptCount(void) {
@@ -1393,6 +1420,14 @@ S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
     vbo = s_vbo;
     progA = s_progComposite;
     progB = s_progBlit;
+    /* The panel texture is created lazily on the first frame that has a panel,
+       so a baseline taken with the console open counts one more object than one
+       taken without. Dropping it here makes both sides of the comparison the
+       same shape, so the assertion below can be exact rather than "give or take
+       one" -- §11.8 says the counter returns to its baseline. */
+    DropTexture(&s_texPanel);
+    s_panelW = 0;
+    s_panelH = 0;
     baseline = s_liveObjects;
 
     /* The CONTEXT goes, not just its contents. That is what a real loss does,
@@ -1440,7 +1475,7 @@ S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
        is created lazily on the first frame that has a panel, so a baseline
        taken with the console open is one higher than one taken without; the
        comparison allows for exactly that and nothing else. */
-    if (s_liveObjects != baseline && s_liveObjects + 1 != baseline) {
+    if (s_liveObjects != baseline) {
         Say(why, whyLen, "GL object count is %u after the cycle, was %u before",
             (unsigned)s_liveObjects, (unsigned)baseline);
         return 0;

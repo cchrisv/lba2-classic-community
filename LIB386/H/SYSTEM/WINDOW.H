@@ -93,9 +93,13 @@ bool Window_GlHasContext(void);
  *
  * One way, matching §7's software_fallback being terminal for the session. The
  * two presenters are mutually exclusive -- an SDL renderer creates its own GL
- * context on the same window -- so this is a handover, not an addition. It is
- * what makes §7's "no state crashes or presents nothing" true even when the GL
- * context cannot be recreated at all. */
+ * context on the same window -- so this is a handover, not an addition, and the
+ * GL context has to go before the renderer arrives.
+ *
+ * It is the last resort rather than a guarantee: if SDL will not give us a
+ * renderer either, nothing in this process can reach the window, and that is
+ * logged rather than papered over. PresentRendererFrame retries the creation on
+ * each later frame, so a transient failure costs frames and not the session. */
 void Window_FallBackToSoftwarePresenter(void);
 bool LockRendererTexture(void **pixels, int *pitch);
 void UnlockAndPresentRendererTexture();
