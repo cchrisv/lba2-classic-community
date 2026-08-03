@@ -1,0 +1,5 @@
+add_executable(test_ui_scale test_ui_scale.cpp ${CMAKE_SOURCE_DIR}/SOURCES/UI_SCALE.CPP)
+target_include_directories(test_ui_scale PRIVATE ${CMAKE_SOURCE_DIR}/SOURCES ${CMAKE_SOURCE_DIR}/LIB386/H)
+target_compile_definitions(test_ui_scale PRIVATE LBA2_UI_SCALE_TEST)
+add_test(NAME test_ui_scale COMMAND test_ui_scale)
+set_tests_properties(test_ui_scale PROPERTIES LABELS host_quick)
