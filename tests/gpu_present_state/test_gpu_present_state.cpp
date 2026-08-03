@@ -140,10 +140,50 @@ int main() {
           "pure: same pair answers the same twice", GPU_PRESENT_INIT,
           GPU_EV_INIT_FAILED, GPU_PRESENT_FALLBACK, GPU_PRESENT_FALLBACK);
 
+    /* ---- the session latch: the once-per-session guarantee the pure
+       function could not hold, now tested where it actually lives ---- */
+    {
+        GpuPresent_ResetSession();
+        check(GpuPresent_Current() == GPU_PRESENT_SOFTWARE, "session starts software",
+              GPU_PRESENT_SOFTWARE, GPU_EV_OPT_IN, GpuPresent_Current(), GPU_PRESENT_SOFTWARE);
+        check(GpuPresent_ConsumeFallbackNotice() == 0, "no notice at start",
+              GPU_PRESENT_SOFTWARE, GPU_EV_OPT_IN, GPU_PRESENT_SOFTWARE, GPU_PRESENT_SOFTWARE);
+
+        GpuPresent_Apply(GPU_EV_OPT_IN);
+        GpuPresent_Apply(GPU_EV_INIT_FAILED);
+        check(GpuPresent_Current() == GPU_PRESENT_FALLBACK, "init failure falls back",
+              GPU_PRESENT_INIT, GPU_EV_INIT_FAILED, GpuPresent_Current(), GPU_PRESENT_FALLBACK);
+        check(GpuPresent_ConsumeFallbackNotice() == 1, "notice raised once",
+              GPU_PRESENT_INIT, GPU_EV_INIT_FAILED, GPU_PRESENT_FALLBACK, GPU_PRESENT_FALLBACK);
+        check(GpuPresent_ConsumeFallbackNotice() == 0, "and consumed",
+              GPU_PRESENT_FALLBACK, GPU_EV_INIT_FAILED, GPU_PRESENT_FALLBACK, GPU_PRESENT_FALLBACK);
+
+        /* A driver that flaps must not produce a second notice. Fallback is
+           terminal, so re-entry cannot happen from here -- but the latch is
+           also independently guarded, and this pins that. */
+        GpuPresent_Apply(GPU_EV_CONTEXT_LOST);
+        GpuPresent_Apply(GPU_EV_RECOVERY_EXHAUSTED);
+        check(GpuPresent_ConsumeFallbackNotice() == 0, "never announces twice",
+              GPU_PRESENT_FALLBACK, GPU_EV_RECOVERY_EXHAUSTED, GPU_PRESENT_FALLBACK,
+              GPU_PRESENT_FALLBACK);
+
+        /* A session that recovers rather than failing says nothing at all. */
+        GpuPresent_ResetSession();
+        GpuPresent_Apply(GPU_EV_OPT_IN);
+        GpuPresent_Apply(GPU_EV_INIT_OK);
+        GpuPresent_Apply(GPU_EV_CONTEXT_LOST);
+        GpuPresent_Apply(GPU_EV_RECOVERED);
+        check(GpuPresent_Current() == GPU_PRESENT_ACTIVE, "recovered to active",
+              GPU_PRESENT_RECOVERING, GPU_EV_RECOVERED, GpuPresent_Current(), GPU_PRESENT_ACTIVE);
+        check(GpuPresent_ConsumeFallbackNotice() == 0, "recovery is silent",
+              GPU_PRESENT_ACTIVE, GPU_EV_RECOVERED, GPU_PRESENT_ACTIVE, GPU_PRESENT_ACTIVE);
+        GpuPresent_ResetSession();
+    }
+
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
     }
-    std::printf("PASS: all 60 table cells, terminal states, presenter invariant, fallback edge\n");
+    std::printf("PASS: all 60 table cells, terminals, presenter invariant, edge + session latch\n");
     return 0;
 }

@@ -77,6 +77,28 @@ S32 GpuPresent_IsSoftwarePresenting(T_GpuPresentState state);
  * keep it, because a pure function has no session to remember. */
 S32 GpuPresent_IsFallbackEntry(T_GpuPresentState from, T_GpuPresentState to);
 
+/* ---- Session owner ------------------------------------------------------
+ *
+ * The stateful half, kept deliberately separate from the pure transition above.
+ * This is where the once-per-session guarantee actually lives -- review was
+ * right that a pure function cannot hold it.
+ */
+
+/* Advance the session's state by one event. Returns the new state, and raises
+   the announce latch exactly once if this event crossed into fallback. */
+T_GpuPresentState GpuPresent_Apply(T_GpuPresentEvent ev);
+
+/* The session's current state. */
+T_GpuPresentState GpuPresent_Current(void);
+
+/* TRUE at most ONCE per session: the first time fallback is entered. Consumes
+   the latch, so the caller shows the player one notice however many times a
+   flapping driver re-enters fallback. */
+S32 GpuPresent_ConsumeFallbackNotice(void);
+
+/* Reset to a fresh session (startup, and the harness). */
+void GpuPresent_ResetSession(void);
+
 /* Stable name for logs and the bench trace. */
 const char *GpuPresent_StateName(T_GpuPresentState state);
 

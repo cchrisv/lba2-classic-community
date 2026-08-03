@@ -101,3 +101,43 @@ const char *GpuPresent_StateName(T_GpuPresentState state) {
     }
     return "unknown";
 }
+
+/* ---- Session owner -------------------------------------------------------
+   The latch is here rather than in the transition function because a session is
+   exactly the thing a pure function cannot have. */
+
+static T_GpuPresentState s_state = GPU_PRESENT_SOFTWARE;
+static S32 s_fallbackNoticePending = 0;
+static S32 s_fallbackAnnounced = 0;
+
+T_GpuPresentState GpuPresent_Apply(T_GpuPresentEvent ev) {
+    const T_GpuPresentState from = s_state;
+    const T_GpuPresentState to = GpuPresent_Next(from, ev);
+
+    /* Raise the latch only on the crossing, and only if this session has not
+       already announced -- so a driver that flaps between recovering and
+       fallback cannot produce a message loop. */
+    if (GpuPresent_IsFallbackEntry(from, to) && !s_fallbackAnnounced) {
+        s_fallbackNoticePending = 1;
+        s_fallbackAnnounced = 1;
+    }
+
+    s_state = to;
+    return to;
+}
+
+T_GpuPresentState GpuPresent_Current(void) {
+    return s_state;
+}
+
+S32 GpuPresent_ConsumeFallbackNotice(void) {
+    const S32 pending = s_fallbackNoticePending;
+    s_fallbackNoticePending = 0;
+    return pending;
+}
+
+void GpuPresent_ResetSession(void) {
+    s_state = GPU_PRESENT_SOFTWARE;
+    s_fallbackNoticePending = 0;
+    s_fallbackAnnounced = 0;
+}
