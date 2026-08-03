@@ -272,6 +272,11 @@ void AffString(S32 x, S32 y, char *str) {
     LIB386_TRACE_CPP("AffString", "1", "x=%d y=%d str=%p", x, y, (void *)str);
     U8 character;
     U8 line;
+    /* Computed before the null check, exactly as the pre-branch implementation
+       did. Reordering would make AffString(x, y, NULL) skip this TabOffLine[y]
+       access -- harmless, but it would break the verbatim equivalence that the
+       scale-1 path below is claiming. */
+    PTR_U8 ScreenPtr0 = (PTR_U8)Log + TabOffLine[y] + x + SizeChar;
 
     if (!str)
         return;
@@ -295,9 +300,10 @@ void AffString(S32 x, S32 y, char *str) {
         U8 lineU;
         PTR_U8 ptrU;
         PTR_U8 fontU;
-        PTR_U8 ScreenPtr = (PTR_U8)Log + TabOffLine[y] + x + SizeChar;
+        PTR_U8 ScreenPtr = ScreenPtr0;
 
         while ((character = *str++) != 0) {
+            ptrU = ScreenPtr;
             fontU = &Font8x8[character * SizeChar];
             ptrU = ScreenPtr - SizeChar;
 
