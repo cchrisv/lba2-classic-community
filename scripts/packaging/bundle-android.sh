@@ -82,6 +82,21 @@ if [[ -z "$BUILD_TOOLS" ]]; then
     echo "bundle-android: no build-tools found under SDK_ROOT/build-tools/" >&2
     exit 1
 fi
+# The compile-time android.jar. android-34 was hardcoded, which silently
+# produced an empty javac classpath -- and a hundred "cannot find symbol"
+# errors from SDL's own Java -- on any SDK that has a different platform
+# installed. Prefer 34 when it is there, so existing evidence keeps its exact
+# provenance; otherwise take the newest installed platform and say which.
+ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
+if [[ ! -f "$ANDROID_JAR" ]]; then
+    ANDROID_JAR=$(ls -d "$SDK_ROOT/platforms/"*/android.jar 2>/dev/null | sort -V | tail -1)
+    if [[ -z "$ANDROID_JAR" ]]; then
+        echo "bundle-android: no platform android.jar under $SDK_ROOT/platforms" >&2
+        exit 1
+    fi
+    echo "bundle-android: android-34 is not installed; compiling against $ANDROID_JAR"
+fi
+
 AAPT="$BUILD_TOOLS/aapt"
 AAPT2="$BUILD_TOOLS/aapt2"
 ZIPALIGN="$BUILD_TOOLS/zipalign"
@@ -191,9 +206,9 @@ ALL_JAVA_FILES="${ALL_JAVA_FILES%"${ALL_JAVA_FILES##*[![:space:]]}"}"
 if [[ -n "$ALL_JAVA_FILES" && -x "$D8" ]]; then
     mkdir -p "$STAGING/obj"
     javac -d "$STAGING/obj" \
-        -classpath "$SDK_ROOT/platforms/android-34/android.jar" \
+        -classpath "$ANDROID_JAR" \
         $ALL_JAVA_FILES 2>&1
-    "$D8" --lib "$SDK_ROOT/platforms/android-34/android.jar" \
+    "$D8" --lib "$ANDROID_JAR" \
         --output "$STAGING" $(find "$STAGING/obj" -name '*.class') 2>&1
     rm -rf "$STAGING/obj"
 fi
@@ -202,7 +217,7 @@ fi
 echo "[bundle-android] packaging APK..."
 "$AAPT" package -f -M "$STAGING/AndroidManifest.xml" \
     -S "$STAGING/res" \
-    -I "$SDK_ROOT/platforms/android-34/android.jar" \
+    -I "$ANDROID_JAR" \
     -F "$STAGING/unsigned.apk" 2>&1
 
 # 5. Add classes.dex and native lib to the APK (store .so uncompressed)
