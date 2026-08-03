@@ -1,6 +1,9 @@
 #include "TOUCH_INPUT.H"
 
 #include "JOYSTICK.H"
+#include "TOUCH_OVERLAY_DRAW.H"
+
+#include <GL/GPU_OVERLAY.H>
 
 #include <SYSTEM/ANDROID.H>
 #include <SYSTEM/KEYBOARD.H>
@@ -12,6 +15,9 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_events.h>
 
+#include <SVGA/SCREEN.H>
+
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
@@ -34,72 +40,21 @@ extern S32 LastInputWasKeyboard;
 /* ---------------------------------------------------------------------------
  * Constants
  * ---------------------------------------------------------------------------
- * Layout constants in normalised 0..1 coordinate space.  These are tuned
- * for a ~16:9 landscape phone held in both hands, thumbs on the screen.
- *
- *    +--(ESC)---------(HIDE)---------(MEN)(CAM)-+
- *    |                                           |
- *    |                                           |
- *    |                                           |
- *    |                                           |
- *    |      (U)               (MD) (ACT) (USE)   |
- *    |   (L) (D) (R)          (THR) (INV) (W)    |
- *    +-------------------------------------------+
+ * Layout lives in TOUCH_OVERLAY_DRAW.CPP, with the table it describes.
  */
 
-#define NUM_TOUCH_BUTTONS 14
+/* Layout, blend operations and rasterisation live in TOUCH_OVERLAY_DRAW.CPP:
+ * the GPU present path (research/P3-composition-contract-v6.md §2) needs the
+ * same description of where a button's pixels are, and two copies of it would
+ * be two chances to disagree. This file keeps the event and input half. */
+#define NUM_TOUCH_BUTTONS TOUCH_OVERLAY_BUTTON_COUNT
 
 /* Maximum simultaneous touch points we track. */
 #define MAX_FINGERS 8
+#define BTN_HIDE TOUCH_BTN_HIDE
 
-enum TouchButtonId {
-    BTN_ESC,
-    BTN_HIDE,
-    BTN_MENU,
-    BTN_CAMERA,
-    BTN_DPAD_UP,
-    BTN_DPAD_DOWN,
-    BTN_DPAD_LEFT,
-    BTN_DPAD_RIGHT,
-    BTN_ACTION,
-    BTN_SPACE,
-    BTN_ENTER,
-    BTN_ALT,
-    BTN_SHIFT,
-    BTN_CTRL,
-};
-
-typedef struct {
-    enum TouchButtonId id;
-    const char *label;
-    float cx;     /* normalised centre X (0..1) */
-    float cy;     /* normalised centre Y (0..1) */
-    float rx;     /* normalised half-width */
-    float ry;     /* normalised half-height */
-    U32 scanCode; /* SDL scancode to inject */
-} TouchButton;
-
-static const TouchButton kButtons[NUM_TOUCH_BUTTONS] = {
-    /* Top-left: ESC */
-    {BTN_ESC, "ESC", 0.065f, 0.045f, 0.055f, 0.038f, K_ESC},
-    /* Top-centre: HIDE toggle */
-    {BTN_HIDE, "HIDE", 0.48f, 0.045f, 0.055f, 0.038f, 0},
-    /* Top-right: Menu (F10) + Camera toggle */
-    {BTN_MENU, "MEN", 0.85f, 0.045f, 0.055f, 0.038f, K_F10},
-    {BTN_CAMERA, "CAM", 0.96f, 0.045f, 0.045f, 0.038f, K_BACKSPACE},
-    /* Bottom-left: D-pad (thumb zone) */
-    {BTN_DPAD_UP, "U", 0.10f, 0.65f, 0.055f, 0.048f, K_UP},
-    {BTN_DPAD_DOWN, "D", 0.10f, 0.85f, 0.055f, 0.048f, K_DOWN},
-    {BTN_DPAD_LEFT, "L", 0.04f, 0.75f, 0.040f, 0.048f, K_LEFT},
-    {BTN_DPAD_RIGHT, "R", 0.16f, 0.75f, 0.040f, 0.048f, K_RIGHT},
-    /* Bottom-right corner: action cluster */
-    {BTN_CTRL, "MD", 0.68f, 0.84f, 0.055f, 0.045f, K_CTRL},
-    {BTN_SPACE, "ACT", 0.81f, 0.84f, 0.065f, 0.050f, K_SPACE},
-    {BTN_ENTER, "USE", 0.94f, 0.84f, 0.055f, 0.045f, K_ENTER},
-    {BTN_ALT, "THR", 0.68f, 0.95f, 0.055f, 0.045f, K_ALT},
-    {BTN_SHIFT, "INV", 0.81f, 0.95f, 0.055f, 0.045f, K_SHIFT},
-    {BTN_ACTION, "W", 0.94f, 0.95f, 0.055f, 0.045f, K_W},
-};
+typedef T_TouchButton TouchButton;
+#define kButtons (TouchDraw_Buttons())
 
 /* ---------------------------------------------------------------------------
  * State
@@ -107,6 +62,17 @@ static const TouchButton kButtons[NUM_TOUCH_BUTTONS] = {
 
 static S32 s_active = 0; /* set to 1 on Android; also toggle-able */
 static S32 s_pressed[NUM_TOUCH_BUTTONS];
+/* The same thing as one byte per button. Both compositors want a compact
+   vector -- the GPU one uploads it as a texture every frame -- and widening
+   s_pressed's users to accept S32 would push the S32-to-byte conversion into
+   the shader upload path, where a stale copy would be harder to notice. */
+static U8 s_pressedBytes[NUM_TOUCH_BUTTONS];
+
+static void SyncPressedBytes(void) {
+    S32 i;
+    for (i = 0; i < NUM_TOUCH_BUTTONS; i++)
+        s_pressedBytes[i] = (U8)(s_pressed[i] ? 1 : 0);
+}
 static U8 s_virtual_keys[256]; /* virtual key states in 0x80-bit format */
 
 /* Per-finger tracking: which button (or -1) each finger is on. */
@@ -244,6 +210,7 @@ void TouchOverlay_Init(void) {
 }
 
 void TouchOverlay_Shutdown(void) {
+    TouchOverlay_FreeMask();
     for (S32 i = 0; i < NUM_TOUCH_BUTTONS; i++) {
         if (s_pressed[i])
             SetButtonState(i, 0);
@@ -376,112 +343,85 @@ S32 TouchOverlay_HandleEvent(const void *sdlEvent) {
 /* ---------------------------------------------------------------------------
  * Overlay rendering
  * ---------------------------------------------------------------------------
- * Draws semi-transparent rounded-rect buttons onto the ARGB framebuffer
- * just before present. This runs after the 8-bit→ARGB conversion so we
- * have direct access to the final pixel buffer.
+ * The buttons composite onto the ARGB framebuffer just before present, after
+ * the 8-bit -> ARGB resolve, so the blend sees the final pixel values.
+ *
+ * The rasterisation itself moved to TOUCH_OVERLAY_DRAW.CPP. What is left here
+ * is the CACHE: the pixel classification depends only on the framebuffer size,
+ * so it is rebuilt on a resolution change rather than per frame, and the GPU
+ * compositor uploads the very same bytes as a texture instead of running its
+ * own geometry (research/P3-composition-contract-v6.md §10 -- a GPU mask
+ * generator that agreed at 640x480 and differed by an edge pixel at 1288x724
+ * is precisely the failure this avoids).
  */
 
-/* Forward declarations for helpers defined below. */
-static void BlendPixel(U32 *pixel, U8 r, U8 g, U8 b, U8 a);
+static U8 *s_mask = NULL;
+static U32 s_maskW = 0;
+static U32 s_maskH = 0;
+static U32 s_maskRevision = 0;
+static S32 s_maskUsable = 0; /* 0 when the layout overlaps itself: see below */
 
-/* Draw a string using the embedded Font8x8 onto the ARGB framebuffer.
-   Each character is SizeChar x SizeChar pixels. The text is drawn in
-   the given colour with alpha blending. Width/height are the visible
-   framebuffer dimensions — writes outside are silently dropped. */
-static void DrawStringARGB(U32 *fb, S32 pitchInPixels,
-                           S32 x, S32 y, const char *str,
-                           U8 r, U8 g, U8 b, U8 a,
-                           U32 fbW, U32 fbH) {
-    U8 character;
-    while ((character = (U8)*str++) != 0) {
-        U8 *glyph = &Font8x8[character * SizeChar];
-        for (U32 row = 0; row < SizeChar; row++) {
-            U8 line = glyph[row];
-            U32 mask = 0x80;
-            for (U32 col = 0; col < SizeChar; col++) {
-                if (line & mask) {
-                    S32 px = x + (S32)col;
-                    S32 py = y + (S32)row;
-                    if (px >= 0 && py >= 0 && (U32)px < fbW && (U32)py < fbH)
-                        BlendPixel(&fb[py * pitchInPixels + px], r, g, b, a);
-                }
-                mask >>= 1;
-            }
-        }
-        x += (S32)SizeChar;
-    }
-}
+/* Build (or rebuild) the classification for this framebuffer size. Returns 1
+   when s_mask is usable. A build failure is not fatal: the direct rasteriser
+   below still draws the overlay correctly, and the GPU path declines to
+   composite it, which §10 permits as a runtime degradation. */
+static S32 EnsureMask(U32 width, U32 height) {
+    if (s_mask != NULL && s_maskW == width && s_maskH == height)
+        return s_maskUsable;
 
-/* Clamp integer to [0, 255]. */
-static U8 Clamp255(S32 v) {
-    if (v < 0)
+    free(s_mask);
+    s_mask = NULL;
+    s_maskW = 0;
+    s_maskH = 0;
+    s_maskUsable = 0;
+
+    if (width == 0 || height == 0)
         return 0;
-    if (v > 255)
-        return 255;
-    return (U8)v;
+
+    s_mask = (U8 *)malloc(TOUCH_MASK_BYTES(width, height));
+    if (s_mask == NULL) {
+        LogPrintf("TouchOverlay: no memory for the %ux%u overlay mask; "
+                  "drawing directly\n",
+                  width, height);
+        return 0;
+    }
+
+    s_maskW = width;
+    s_maskH = height;
+    s_maskUsable = TouchDraw_BuildMask(s_mask, width, height);
+    s_maskRevision++;
+
+    if (!s_maskUsable) {
+        LogPrintf("TouchOverlay: buttons overlap at %ux%u; GPU overlay "
+                  "composition disabled for this mode\n",
+                  width, height);
+    }
+    return s_maskUsable;
 }
 
-/* Blends a solid colour onto the framebuffer with alpha. */
-static void BlendPixel(U32 *pixel, U8 r, U8 g, U8 b, U8 a) {
-    U32 src = *pixel;
-    U8 sr = (U8)(src >> 16);
-    U8 sg = (U8)(src >> 8);
-    U8 sb = (U8)(src);
-    U8 ia = (U8)(255 - a);
-    *pixel = ((U32)0xFF << 24) | ((U32)((sr * ia + r * a) / 255) << 16) | ((U32)((sg * ia + g * a) / 255) << 8) | ((U32)((sb * ia + b * a) / 255));
+void TouchOverlay_FreeMask(void) {
+    free(s_mask);
+    s_mask = NULL;
+    s_maskW = 0;
+    s_maskH = 0;
+    s_maskUsable = 0;
 }
 
-static void DrawFilledRoundRect(U32 *fb, S32 pitchInPixels,
-                                S32 x0, S32 y0, S32 x1, S32 y1,
-                                U8 r, U8 g, U8 b, U8 a, S32 radius) {
-    if (x0 > x1) {
-        S32 t = x0;
-        x0 = x1;
-        x1 = t;
-    }
-    if (y0 > y1) {
-        S32 t = y0;
-        y0 = y1;
-        y1 = t;
-    }
-    if (radius < 0)
-        radius = 0;
-    if (radius > (x1 - x0) / 2)
-        radius = (x1 - x0) / 2;
-    if (radius > (y1 - y0) / 2)
-        radius = (y1 - y0) / 2;
+S32 TouchOverlay_GetGpuMask(U32 fbWidth, U32 fbHeight, T_GpuOverlayMask *out) {
+    if (out == NULL || !s_active)
+        return 0;
+    if (!EnsureMask(fbWidth, fbHeight))
+        return 0;
 
-    S32 rsq = radius * radius;
-    S32 xlim = pitchInPixels - 1;
-    for (S32 y = y0; y <= y1 && y >= 0; y++) {
-        U32 *row = fb + y * pitchInPixels;
-        for (S32 x = x0; x <= x1 && x >= 0 && x <= xlim; x++) {
-            S32 inside = 1;
-            if (x < x0 + radius && y < y0 + radius) {
-                S32 dx = (x0 + radius - 1) - x;
-                S32 dy = (y0 + radius - 1) - y;
-                if (dx * dx + dy * dy > rsq)
-                    inside = 0;
-            } else if (x > x1 - radius && y < y0 + radius) {
-                S32 dx = x - (x1 - radius + 1);
-                S32 dy = (y0 + radius - 1) - y;
-                if (dx * dx + dy * dy > rsq)
-                    inside = 0;
-            } else if (x < x0 + radius && y > y1 - radius) {
-                S32 dx = (x0 + radius - 1) - x;
-                S32 dy = y - (y1 - radius + 1);
-                if (dx * dx + dy * dy > rsq)
-                    inside = 0;
-            } else if (x > x1 - radius && y > y1 - radius) {
-                S32 dx = x - (x1 - radius + 1);
-                S32 dy = y - (y1 - radius + 1);
-                if (dx * dx + dy * dy > rsq)
-                    inside = 0;
-            }
-            if (inside)
-                BlendPixel(&row[x], r, g, b, a);
-        }
-    }
+    SyncPressedBytes();
+
+    out->classAndElement = s_mask;
+    out->w = s_maskW;
+    out->h = s_maskH;
+    out->revision = s_maskRevision;
+    out->pressed = s_pressedBytes;
+    out->elementCount = NUM_TOUCH_BUTTONS;
+    return 1;
 }
 
 void TouchOverlay_Render(U32 *frameBuffer, U32 pitch, U32 width, U32 height,
@@ -490,51 +430,14 @@ void TouchOverlay_Render(U32 *frameBuffer, U32 pitch, U32 width, U32 height,
     if (!s_active || frameBuffer == NULL || width == 0 || height == 0)
         return;
 
-    S32 pitchPixels = (S32)(pitch / sizeof(U32));
+    SyncPressedBytes();
 
-    for (S32 i = 0; i < NUM_TOUCH_BUTTONS; i++) {
-        const TouchButton *btn = &kButtons[i];
-        S32 x0 = (S32)((btn->cx - btn->rx) * (float)width);
-        S32 y0 = (S32)((btn->cy - btn->ry) * (float)height);
-        S32 x1 = (S32)((btn->cx + btn->rx) * (float)width);
-        S32 y1 = (S32)((btn->cy + btn->ry) * (float)height);
-
-        /* Clamp to framebuffer bounds */
-        if (x0 < 0)
-            x0 = 0;
-        if (y0 < 0)
-            y0 = 0;
-        if (x1 >= (S32)width)
-            x1 = (S32)width - 1;
-        if (y1 >= (S32)height)
-            y1 = (S32)height - 1;
-        if (x0 > x1 || y0 > y1)
-            continue;
-
-        U8 alpha = s_pressed[i] ? 180 : 100;
-        U8 r = s_pressed[i] ? 200 : 80;
-        U8 g = s_pressed[i] ? 200 : 80;
-        U8 b8 = s_pressed[i] ? 200 : 80;
-        S32 radius = 6;
-
-        DrawFilledRoundRect(frameBuffer, pitchPixels, x0, y0, x1, y1,
-                            r, g, b8, alpha, radius);
-
-        /* Draw a simple outline */
-        DrawFilledRoundRect(frameBuffer, pitchPixels, x0, y0, x1, y1,
-                            255, 255, 255, 60, radius);
-
-        /* Draw the button label centred */
-        if (btn->label && btn->label[0]) {
-            S32 textW = (S32)(strlen(btn->label) * SizeChar);
-            S32 textH = (S32)SizeChar;
-            S32 tx = ((x0 + x1) / 2) - (textW / 2);
-            S32 ty = ((y0 + y1) / 2) - (textH / 2);
-            DrawStringARGB(frameBuffer, pitchPixels, tx, ty, btn->label,
-                           255, 255, 255, 220, width, height);
-        }
-    }
+    if (EnsureMask(width, height))
+        TouchDraw_ApplyMask(frameBuffer, pitch, width, height, s_mask, s_pressedBytes);
+    else
+        TouchDraw_RenderDirect(frameBuffer, pitch, width, height, s_pressedBytes);
 }
+
 
 /* ---------------------------------------------------------------------------
  * Event dispatch (strong override for the weak default in EVENTS.CPP)

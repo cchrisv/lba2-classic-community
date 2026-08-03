@@ -12,9 +12,32 @@
  * identically; the documented differences are SDL's half-pixel centring on
  * odd-gap windows and unclamped extrapolation in the bars (which the clamp
  * below absorbs).
+ *
+ * ---------------------------------------------------------------------------
+ * P3 extension (research/P3-composition-contract-v6.md §4, §11.5 "Gate 2").
+ *
+ * The GPU present path swaps its own GL context and so has no SDL_Renderer to
+ * ask. §4 permits that only if the candidate takes over BOTH directions and
+ * proves `WindowToSurfaceCoords(present_rect(p)) == p`. The original test could
+ * not serve as that proof: it checks a handful of hard-coded window points
+ * against SDL, which says nothing about a round trip and nothing about the §8
+ * mode matrix.
+ *
+ * Three groups are added below, all over the §8 matrix's twelve named modes:
+ *
+ *   agreement   LIB386/SYSTEM/PRESENT_RECT.CPP's rect and window->surface
+ *               mapping must equal SDL's, so falling back to the software
+ *               presenter mid-session cannot move the picture or the mouse.
+ *   round trip  every framebuffer pixel, mapped to its on-screen centre and
+ *               back, must return itself. Exhaustive per axis (the mapping is
+ *               separable), and fully 2-D on a sample of modes.
+ *   dpi         the same, with a 2x drawable-to-point scale, since SDL reports
+ *               input in points and the GL viewport lives in pixels.
  */
 
 #include <SDL3/SDL.h>
+
+#include <SYSTEM/PRESENT_RECT.H>
 
 #include <cstdio>
 
@@ -85,6 +108,163 @@ static void checkPoint(const char *name, int winW, int winH, int surfW, int surf
     SDL_DestroySurface(surf);
 }
 
+/* --- P3 §8 matrix ------------------------------------------------------------
+ * The twelve modes are literal, not derived: the contract fixes them so the
+ * acceptance number (132 directed switches) is reproducible across machines.
+ * Bounds confirmed at RES_SWITCH.CPP:64-69 / RES_CATALOG.H:27 -- width 320-1920
+ * divisible by 8, height 200-1080. */
+struct Mode {
+    int w;
+    int h;
+    const char *why;
+};
+
+static const Mode kModes[] = {
+    {640, 480, "curated 4:3"},        {848, 480, "curated 16:9-ish"},
+    {960, 540, "curated 16:9"},       {1280, 720, "curated 16:9"},
+    {1920, 1080, "curated max width"},{320, 200, "min width, min height"},
+    {1920, 200, "max width, min height"},
+    {320, 1080, "min width, max height"},
+    {1280, 800, "16:10"},             {1920, 816, "2.35:1"},
+    {1288, 724, "width %8 not %16"},  {1176, 664, "odd/derived"},
+};
+static const int kModeCount = (int)(sizeof(kModes) / sizeof(kModes[0]));
+
+/* Window sizes the matrix is presented into. Chosen to force every arm of the
+ * letterbox math: exact fit, both bar directions, an odd gap (half-pixel
+ * centring), and a window smaller than the framebuffer (downscale, where more
+ * than one framebuffer pixel shares a window pixel). */
+static const Mode kWindows[] = {
+    {1280, 720, "16:9"},   {1024, 768, "4:3"},   {1366, 768, "odd gap"},
+    {800, 600, "small 4:3"}, {2560, 1080, "ultrawide"}, {640, 480, "VGA"},
+};
+static const int kWindowCount = (int)(sizeof(kWindows) / sizeof(kWindows[0]));
+
+/* The rect our own module computes must be bit-identical to SDL's, not merely
+ * close: a half-pixel disagreement is a half-pixel jump in the picture at the
+ * moment the presenter falls back. */
+static void checkRectAgreesWithSdl(int winW, int winH, int fbW, int fbH) {
+    SDL_Surface *surf = NULL;
+    SDL_Renderer *r = makeRenderer(winW, winH, fbW, fbH, &surf);
+    SDL_FRect sdlRect;
+    T_PresentRect ours;
+    SDL_GetRenderLogicalPresentationRect(r, &sdlRect);
+    PresentRect_Letterbox((U32)fbW, (U32)fbH, (U32)winW, (U32)winH, &ours);
+    if (sdlRect.x != ours.x || sdlRect.y != ours.y || sdlRect.w != ours.w || sdlRect.h != ours.h) {
+        std::printf("FAIL rect-agreement %dx%d in %dx%d: ours {%.4f,%.4f,%.4f,%.4f} "
+                    "SDL {%.4f,%.4f,%.4f,%.4f}\n",
+                    fbW, fbH, winW, winH, ours.x, ours.y, ours.w, ours.h, sdlRect.x, sdlRect.y,
+                    sdlRect.w, sdlRect.h);
+        failures++;
+    }
+    SDL_DestroyRenderer(r);
+    SDL_DestroySurface(surf);
+}
+
+/* And the window->surface mapping must agree too, over a grid that deliberately
+ * includes the bars (where SDL extrapolates and both sides clamp). */
+static void checkMappingAgreesWithSdl(int winW, int winH, int fbW, int fbH) {
+    SDL_Surface *surf = NULL;
+    SDL_Renderer *r = makeRenderer(winW, winH, fbW, fbH, &surf);
+    T_PresentRect rect;
+    int bad = 0;
+    PresentRect_Letterbox((U32)fbW, (U32)fbH, (U32)winW, (U32)winH, &rect);
+
+    for (int wy = -8; wy <= winH + 8 && bad == 0; wy += 7) {
+        for (int wx = -8; wx <= winW + 8 && bad == 0; wx += 7) {
+            int esx = -999;
+            int esy = -999;
+            S32 osx = -999;
+            S32 osy = -999;
+            mapToSurface(r, fbW, fbH, wx, wy, &esx, &esy);
+            PresentRect_WindowToSurface(&rect, (U32)fbW, (U32)fbH, 1.0f, 1.0f, (float)wx, (float)wy,
+                                        &osx, &osy);
+            if (osx != esx || osy != esy) {
+                std::printf("FAIL map-agreement %dx%d in %dx%d at (%d,%d): ours (%d,%d) "
+                            "SDL (%d,%d)\n",
+                            fbW, fbH, winW, winH, wx, wy, (int)osx, (int)osy, esx, esy);
+                failures++;
+                bad = 1; /* one report per configuration is enough to act on */
+            }
+        }
+    }
+    SDL_DestroyRenderer(r);
+    SDL_DestroySurface(surf);
+}
+
+/* §4's actual requirement. The mapping is separable, so exhausting each axis
+ * exhausts the plane: x depends only on rect.x/rect.w/fbW, y only on the
+ * others. `full2d` additionally walks the plane for the smaller modes, which
+ * costs little and would catch a future non-separable change. */
+static int roundTripOne(const T_PresentRect *rect, int fbW, int fbH, float dpi, int sx, int sy,
+                        int winW, int winH, int *reported) {
+    float wx = 0.0f;
+    float wy = 0.0f;
+    S32 bx = -999;
+    S32 by = -999;
+    PresentRect_SurfaceToWindow(rect, (U32)fbW, (U32)fbH, dpi, dpi, sx, sy, &wx, &wy);
+    PresentRect_WindowToSurface(rect, (U32)fbW, (U32)fbH, dpi, dpi, wx, wy, &bx, &by);
+    if (bx == sx && by == sy)
+        return 1;
+    if (!*reported) {
+        std::printf("FAIL round-trip %dx%d in %dx%d dpi %.1f: (%d,%d) -> (%.4f,%.4f) -> "
+                    "(%d,%d)\n",
+                    fbW, fbH, winW, winH, dpi, sx, sy, wx, wy, (int)bx, (int)by);
+        failures++;
+        *reported = 1; /* one report per configuration; the rest would be noise */
+    }
+    return 0;
+}
+
+static void checkRoundTrip(int winW, int winH, int fbW, int fbH, float dpi, int full2d) {
+    T_PresentRect rect;
+    int reported = 0;
+    int sx;
+    int sy;
+    PresentRect_Letterbox((U32)fbW, (U32)fbH, (U32)((float)winW * dpi), (U32)((float)winH * dpi),
+                          &rect);
+
+    /* Separable, so exhausting each axis exhausts the plane. */
+    for (sx = 0; sx < fbW; sx++)
+        roundTripOne(&rect, fbW, fbH, dpi, sx, 0, winW, winH, &reported);
+    for (sy = 0; sy < fbH; sy++)
+        roundTripOne(&rect, fbW, fbH, dpi, 0, sy, winW, winH, &reported);
+
+    if (full2d) {
+        for (sy = 0; sy < fbH; sy++)
+            for (sx = 0; sx < fbW; sx++)
+                roundTripOne(&rect, fbW, fbH, dpi, sx, sy, winW, winH, &reported);
+    }
+}
+
+/* The drawn viewport and the mapped rect are allowed to differ only by the
+ * integer rounding PresentRect_GlViewport applies -- Gate 2 is geometric, and
+ * this is the bound it is measured against. */
+static void checkViewportRounding(int winW, int winH, int fbW, int fbH) {
+    T_PresentRect rect;
+    S32 vx = 0;
+    S32 vy = 0;
+    S32 vw = 0;
+    S32 vh = 0;
+    PresentRect_Letterbox((U32)fbW, (U32)fbH, (U32)winW, (U32)winH, &rect);
+    PresentRect_GlViewport(&rect, (U32)winH, &vx, &vy, &vw, &vh);
+
+    if (SDL_fabsf((float)vx - rect.x) > 0.5f || SDL_fabsf((float)vw - rect.w) > 0.5f ||
+        SDL_fabsf((float)vh - rect.h) > 0.5f ||
+        SDL_fabsf((float)vy - ((float)winH - (rect.y + rect.h))) > 1.0f) {
+        std::printf("FAIL viewport %dx%d in %dx%d: gl {%d,%d,%d,%d} vs rect "
+                    "{%.4f,%.4f,%.4f,%.4f}\n",
+                    fbW, fbH, winW, winH, (int)vx, (int)vy, (int)vw, (int)vh, rect.x, rect.y,
+                    rect.w, rect.h);
+        failures++;
+    }
+    if (vw < 1 || vh < 1) {
+        std::printf("FAIL viewport %dx%d in %dx%d: degenerate %dx%d\n", fbW, fbH, winW, winH,
+                    (int)vw, (int)vh);
+        failures++;
+    }
+}
+
 int main() {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -110,6 +290,25 @@ int main() {
     checkPoint("pillarbox far corner", 1280, 720, 640, 480, 1279, 719, 639, 479);
     checkPoint("letterbox far corner", 1024, 768, 1280, 720, 1023, 767, 1278, 719);
     checkPoint("negative coords clamp", 1280, 720, 640, 480, -50, -50, 0, 0);
+
+    /* --- P3 §4 / Gate 2: the takeover, over the §8 matrix ---------------- */
+    for (int m = 0; m < kModeCount; m++) {
+        for (int w = 0; w < kWindowCount; w++) {
+            checkRectAgreesWithSdl(kWindows[w].w, kWindows[w].h, kModes[m].w, kModes[m].h);
+            checkMappingAgreesWithSdl(kWindows[w].w, kWindows[w].h, kModes[m].w, kModes[m].h);
+            checkViewportRounding(kWindows[w].w, kWindows[w].h, kModes[m].w, kModes[m].h);
+            /* dpi 1.0 is the ordinary display; 2.0 is a Retina/hidpi window,
+               where SDL reports input in points and the GL viewport is in
+               pixels -- the case a points-vs-pixels mix-up would break. */
+            checkRoundTrip(kWindows[w].w, kWindows[w].h, kModes[m].w, kModes[m].h, 1.0f, 0);
+            checkRoundTrip(kWindows[w].w, kWindows[w].h, kModes[m].w, kModes[m].h, 2.0f, 0);
+        }
+    }
+    /* Full-plane sweep on the smallest and a mid-size mode: cheap, and it would
+       catch a future change that made the mapping non-separable. */
+    checkRoundTrip(1280, 720, 320, 200, 1.0f, 1);
+    checkRoundTrip(1024, 768, 640, 480, 1.0f, 1);
+    checkRoundTrip(800, 600, 848, 480, 1.0f, 1);
 
     SDL_Quit();
     if (failures != 0) {
