@@ -1,4 +1,5 @@
 #include "C_EXTERN.H"
+#include "INPUT_INTENT.H"
 
 #include "DEMO_SEED.H"
 #include "SAVEGAME.H"

@@ -27,6 +27,7 @@ S32 JoystickIsPresent(void);
 // UpdateJoystick. Writes 0,0 when no pad is open. Used by the analog camera
 // (EXTFUNC) when it owns the right stick.
 void JoystickGetRightStick(S16 *x, S16 *y);
+void JoystickGetLeftStick(S16 *x, S16 *y);
 
 // Human-readable controller name for the boot log, or "not detected".
 const char *JoystickGetName(void);

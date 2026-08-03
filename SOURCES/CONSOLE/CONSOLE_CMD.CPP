@@ -7,6 +7,7 @@
 #include "../DIRECTORIES.H"
 #include "../PLAYACF.H"
 #include "../CONFIG.H"
+#include "../INPUT_INTENT.H"
 #include "../GAMEMENU.H"
 #include "../MUSIC.H"
 #include "../AMBIANCE.H"
@@ -1611,6 +1612,37 @@ static void cmd_vargame(int argc, const char *argv[]) {
    3=Discreet 4=Protopack ...). Routes through SetComportement so the weapon/body side-effects match a
    real in-game switch. Lets a headless test reach the melee (Aggressive), jump (Sportif) and hide
    (Discreet) input paths without a save fixture in that behaviour. */
+/* intent [0|1] | stats | reset: the P2 input-intent layer
+   (research/P2-behaviour-lease-design-v2.md). Off by default, so a build with
+   this compiled in behaves exactly as shipped until it is asked not to --
+   which is what keeps Classic comparisons and AT-4 meaningful while it is tuned.
+   `stats` reports refused intent, the measurement §6 made a condition of
+   accepting the script hold. */
+static void cmd_intent(int argc, const char *argv[]) {
+    if (argc >= 2 && !strcmp(argv[1], "stats")) {
+        Console_Print("intent: enabled=%d script_owns=%d refused=%u last=%s",
+                      (int)IntentLayerEnabled, (int)Intent_ScriptOwns(),
+                      (unsigned)Intent_RefusedCount(), Intent_LastRefusal());
+        return;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "reset")) {
+        Intent_ResetStats();
+        Intent_ResetOwnership();
+        Console_Print("intent: stats and ownership reset");
+        return;
+    }
+    if (argc >= 2) {
+        if (strcmp(argv[1], "0") && strcmp(argv[1], "1")) {
+            Console_Print("intent: expected 0, 1, 'stats' or 'reset' (got '%s')", argv[1]);
+            return;
+        }
+        IntentLayerEnabled = (argv[1][0] == '1');
+    }
+    Console_Print("intent = %d (script_owns=%d refused=%u)",
+                  (int)IntentLayerEnabled, (int)Intent_ScriptOwns(),
+                  (unsigned)Intent_RefusedCount());
+}
+
 static void cmd_behaviour(int argc, const char *argv[]) {
     if (argc >= 2) {
         S32 n = atoi(argv[1]);
@@ -1989,6 +2021,10 @@ void Console_RegisterAll(void) {
                               "'actor <n>' jumps onto actor n. Within-cube only.");
     Console_RegisterCommandEx("behaviour", cmd_behaviour, "Read/set hero behaviour (comportement)",
                               "behaviour [0..13]", "0=Normal 1=Sportif 2=Aggressive 3=Discreet 4=Protopack. Routes through SetComportement.");
+    Console_RegisterCommandEx("intent", cmd_intent, "P2 input-intent layer (off by default)",
+                              "intent [0|1] | intent stats | intent reset",
+                              "Drives behaviour from movement/attack intent instead of the wheel. "
+                              "'stats' reports refused intent while a script owns the mode.");
     Console_RegisterCommandEx("weapon", cmd_weapon, "Read/set hero active weapon",
                               "weapon [n]", "Sets the Weapon global (1=magic ball). Ammo/inventory may need vargame.");
     Console_RegisterCommandEx("varcube", cmd_varcube, "Read/set a scene (cube) Life variable",

@@ -1,4 +1,5 @@
 #include "C_EXTERN.H"
+#include "INPUT_INTENT.H"
 #include "LIFECYCLE_SAVE.H"
 #include "IMAGE_LOAD.H"
 
@@ -1808,6 +1809,12 @@ restartloop:
                 } else
                     WaitNoKey35 = FALSE;
             }
+
+            /* P2 input-intent layer. Runs before the explicit F1-F4 path so a
+               deliberate binding still wins on the same tick: the layer sets
+               what the player's movement implies, the keypress overrides it.
+               No-op unless IntentLayerEnabled. */
+            Intent_Update();
 
             if ((Input & (I_NORMAL | I_SPORTIF | I_AGRESSIF | I_DISCRET))
                     AND(PtrComportement->Flags & CF_COMPORTEMENT)
