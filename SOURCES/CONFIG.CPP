@@ -20,6 +20,7 @@
 #include "DIRECTORIES.H"
 #include "INPUT.H"
 #include "GAMEPAD_PRESET.H"
+#include "UI_SCALE.H"
 #include "GAMEMENU.H"
 
 #include <FILEIO/SAVEPNG.H>
@@ -60,30 +61,39 @@
 S32 SelectConfig = 0;
 S32 SelectKey = 0;
 
-/* The config screen is a fixed 620-px-wide three-column layout (margins of
-   10 each side in the 4:3 layout). At wider framebuffers, centre the 620-px
-   region rather than letting it cling to the left edge — keeps the
-   ACTION/KEY1/KEY2 columns visually balanced and matches the rest of the
-   centred UI (menus, save-load, config text). At 640, both edges resolve to
-   the original 10 / 630 literals. */
-#define CFG_X0 ((S32)ModeDesiredX / 2 - 310)
-#define CFG_Y0 10
-#define CFG_X1 ((S32)ModeDesiredX / 2 + 310)
-#define CFG_Y1 (CFG_Y0 + MAX_INPUT * 10 + 35)
+/* Layout metrics, scaled per DESIGN.md §4 (SOURCES/UI_SCALE.H).
 
-#define ACTION_X (CFG_X0 + 20)
-#define KEY1_X (CFG_X0 + 371)
-#define KEY2_X (CFG_X0 + 501)
+   Historically this was a fixed 620-px-wide three-column block, merely CENTRED
+   at larger framebuffers -- so 1080p showed a postage stamp of 8-px text in the
+   middle of the screen. Every metric now multiplies by an integer scale.
+
+   CFG_SCALE is content-capped, not just height-derived: 36 rows at a scaled
+   pitch would need ~1225 px at scale 3, more than 1080p has, which would push
+   the accept/cancel row off-screen. UiScale_FitRows returns the largest integer
+   scale whose content actually fits. At 640x480 every value below resolves to
+   the original literals, so the classic layout is unchanged. */
+#define CFG_SCALE ((S32)UiScale_FitRows(MAX_INPUT, 10, 55, ModeDesiredY))
+#define CFG_HALFW (310 * CFG_SCALE)
+#define CFG_ROW (10 * CFG_SCALE)
+
+#define CFG_X0 ((S32)ModeDesiredX / 2 - CFG_HALFW)
+#define CFG_Y0 (10 * CFG_SCALE)
+#define CFG_X1 ((S32)ModeDesiredX / 2 + CFG_HALFW)
+#define CFG_Y1 (CFG_Y0 + MAX_INPUT * CFG_ROW + 35 * CFG_SCALE)
+
+#define ACTION_X (CFG_X0 + 20 * CFG_SCALE)
+#define KEY1_X (CFG_X0 + 371 * CFG_SCALE)
+#define KEY2_X (CFG_X0 + 501 * CFG_SCALE)
 
 #define CFG_MENU_X0 CFG_X0
-#define CFG_MENU_Y0 (CFG_Y1 + 5)
+#define CFG_MENU_Y0 (CFG_Y1 + 5 * CFG_SCALE)
 #define CFG_MENU_X1 CFG_X1
-#define CFG_MENU_Y1 (CFG_MENU_Y0 + 10 + 3 * 10)
+#define CFG_MENU_Y1 (CFG_MENU_Y0 + CFG_ROW + 3 * CFG_ROW)
 
 #define CFG_TXT_X0 CFG_X0
-#define CFG_TXT_Y0 (CFG_MENU_Y1 + 5)
+#define CFG_TXT_Y0 (CFG_MENU_Y1 + 5 * CFG_SCALE)
 #define CFG_TXT_X1 CFG_X1
-#define CFG_TXT_Y1_NORMAL (CFG_TXT_Y0 + 20)
+#define CFG_TXT_Y1_NORMAL (CFG_TXT_Y0 + 20 * CFG_SCALE)
 
 // Set while drawing / using the gamepad remap screen (footer text differs;
 // layout height stays the same so the bottom menu stays within 480px).
@@ -353,16 +363,16 @@ void InitKeyStrings(void) {
 //▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 void DrawOneConfig(S32 n) {
     char string[100];
-    S32 y = CFG_Y0 + 30 + n * 10;
+    S32 y = CFG_Y0 + 30 * CFG_SCALE + n * CFG_ROW;
     S32 x = ACTION_X;
     S32 x0, y0, x1, y1;
 
     // Action
 
-    x0 = CFG_X0 + 5;
-    y0 = y - 2;
-    x1 = KEY1_X - 15;
-    y1 = y + 8;
+    x0 = CFG_X0 + 5 * CFG_SCALE;
+    y0 = y - 2 * CFG_SCALE;
+    x1 = KEY1_X - 15 * CFG_SCALE;
+    y1 = y + 8 * CFG_SCALE;
 
     CopyBlock(x0, y0, x1, y1, Screen, x0, y0, Log);
 
@@ -385,10 +395,10 @@ void DrawOneConfig(S32 n) {
 
     // Key 1
 
-    x0 = KEY1_X - 5;
-    y0 = y - 2;
-    x1 = KEY2_X - 15;
-    y1 = y + 8;
+    x0 = KEY1_X - 5 * CFG_SCALE;
+    y0 = y - 2 * CFG_SCALE;
+    x1 = KEY2_X - 15 * CFG_SCALE;
+    y1 = y + 8 * CFG_SCALE;
 
     CopyBlock(x0, y0, x1, y1, Screen, x0, y0, Log);
 
@@ -417,10 +427,10 @@ void DrawOneConfig(S32 n) {
 
     // Key 2
 
-    x0 = KEY2_X - 5;
-    y0 = y - 2;
-    x1 = CFG_X1 - 5;
-    y1 = y + 8;
+    x0 = KEY2_X - 5 * CFG_SCALE;
+    y0 = y - 2 * CFG_SCALE;
+    x1 = CFG_X1 - 5 * CFG_SCALE;
+    y1 = y + 8 * CFG_SCALE;
 
     CopyBlock(x0, y0, x1, y1, Screen, x0, y0, Log);
 
@@ -462,7 +472,7 @@ void DrawOneConfigMenu(S32 n) {
     }
 
     n -= MAX_INPUT;
-    y = CFG_MENU_Y0 + 7 + n * 10;
+    y = CFG_MENU_Y0 + 7 * CFG_SCALE + n * CFG_ROW;
 
     S32 boxchars;
     if (n == 0 && s_ConfigGamepadTripleFooter) {
