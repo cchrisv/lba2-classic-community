@@ -37,6 +37,15 @@ extern S32 FlagAnimWhoSpeak;
 
 extern S32 Language; // English
 
+/* Text bank currently loaded by InitDial(), or -1 when none has been loaded
+   yet. InitDial() early-outs when asked for the bank already loaded, so a
+   caller that must switch banks temporarily can save this, switch, and pass it
+   back to InitDial() to restore -- which is what the in-game controls-menu
+   path open-codes as InitDial(START_FILE_ISLAND + Island) (PERSO.CPP:1253).
+   Saving the actual value is the more general form: it is also correct when
+   the menu is entered from somewhere with no island bank loaded. */
+extern S32 LastFileInit;
+
 #ifdef CDROM
 extern S32 LanguageCD; // Français, a changer of course!
 #endif

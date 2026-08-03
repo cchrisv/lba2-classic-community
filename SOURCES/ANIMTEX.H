@@ -17,6 +17,19 @@ extern "C" {
 
 extern S32 NbTexEffects;
 
+/* TRUE while the menu plasma is registered -- see the comment on the
+   definition in ANIMTEX.CPP. Read it before calling InitPlasmaMenu() /
+   ClearPlasmaMenu() from anywhere that might run nested inside another
+   caller's plasma; the pair is not refcounted. */
+extern S32 PlasmaMenuActive;
+
+/* Buffer size for SavePlasmaMenuColors / RestorePlasmaMenuColors. The ramp is
+   the plasma's NbColors, a U8, so 256 is always enough. */
+#define PLASMA_MENU_MAX_COLORS 256
+
+extern void SavePlasmaMenuColors(U8 *dst);
+extern void RestorePlasmaMenuColors(const U8 *src);
+
 /*--------------------------------------------------------------------------*/
 extern void ScanTextureAnimation(U8 *ptrtex, S32 nbscanlines);
 /*--------------------------------------------------------------------------*/
