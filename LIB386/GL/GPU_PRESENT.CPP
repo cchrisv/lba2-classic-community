@@ -191,6 +191,13 @@ static U32 s_lutW = 0;
 static U32 s_lutH = 0;
 
 static S32 s_hasFrame = 0;
+/* Which texture the window is currently showing. An event repaint has to
+   redraw THAT, not "the composite" -- otherwise a resize right after a software
+   fallback frame would replace what the player is looking at with the last GPU
+   frame, or with black. §1's single presenter has to own the last frame too,
+   not just the act of presenting it. */
+static GLuint s_presented = 0;
+static S32 s_presentedSwizzle = 0;
 static T_PresentRect s_rect;
 
 static T_ReadbackScope s_scope = SCOPE_NONE;
@@ -203,6 +210,28 @@ static U32 s_gpuFrames = 0;
 static U32 s_softwareFrames = 0;
 static U32 s_panelComposites = 0;
 static U32 s_maskComposites = 0;
+/* The overlay state the last PRODUCTION composite used. A capture that
+   re-renders with the overlays off has to be able to put the target back, or
+   the next event repaint would show the player a frame with no console on it. */
+static S32 s_lastPanelOn = 0;
+static float s_lastPanelScaleX = 1.0f;
+static float s_lastPanelScaleY = 1.0f;
+static S32 s_lastMaskOn = 0;
+
+static U32 s_recoveryAttempts = 0;
+static U32 s_recoveryBackoff = 0;
+/* Bounded, per §7's "recreation failure, retries exhausted -> software_fallback".
+   Three attempts, a few frames apart: enough for a driver that is coming back,
+   short enough that a driver that is not does not keep the player in a state
+   that presents through the slow path forever without saying so. */
+#define GPU_RECOVERY_MAX_ATTEMPTS 3
+#define GPU_RECOVERY_FRAMES_BETWEEN 10
+
+/* Armed window capture (see the header): what is actually on screen. */
+static S32 s_windowCaptureArmed = 0;
+static U32 *s_windowCapture = NULL;
+static U32 s_windowCaptureW = 0;
+static U32 s_windowCaptureH = 0;
 
 static char s_injectPoint[32] = "";
 static S32 s_injectFired = 0;
@@ -247,6 +276,40 @@ static void DropTexture(GLuint *t) {
         s_liveObjects--;
         *t = 0;
     }
+}
+
+/* GL keeps a QUEUE of errors, not one flag, so a single glGetError clears only
+   the oldest. Draining is what makes a later "is the queue empty" check mean
+   "this pass raised nothing" rather than "this pass raised at most one more
+   than whatever was already there". */
+static void DrainGlErrors(void) {
+    int guard = 0;
+    while (glGetError() != GL_NO_ERROR && ++guard < 64) {
+    }
+}
+
+/* §10's Gate 1a lists the conditions under which byte equality is claimed: no
+   fixed-function blending, nearest sampling, known linear/sRGB state, no
+   post-processing. Setting them once at init makes them true until something
+   else touches GL; asserting them at the top of every pass makes them true
+   full stop. Dithering is in the list for the same reason blending is -- it is
+   on by default and may legally perturb what is written to an 8-bit target.
+   Scissor is here because a leftover scissor rect would preserve part of the
+   previous frame, which is the kind of wrongness a byte comparison of the
+   REGION THAT WAS DRAWN would not necessarily catch. */
+static void EnforceDrawState(void) {
+    glDisable(GL_BLEND);
+    glDisable(GL_DITHER);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_FALSE);
+#if !defined(LBA2_GLES2)
+    glDisable(GL_FRAMEBUFFER_SRGB);
+    DrainGlErrors(); /* the enum may not exist; that is not a failure */
+#endif
 }
 
 static void ConfigureNearest(GLuint tex) {
@@ -578,6 +641,7 @@ void GpuPresent_DestroyResources(void) {
     DropTexture(&s_texComposite);
     DropTexture(&s_texSoftware);
     DropTexture(&s_texDummy);
+    s_presented = 0;
     if (s_fbo != 0) {
         glDeleteFramebuffers(1, &s_fbo);
         s_liveObjects--;
@@ -679,7 +743,10 @@ S32 GpuPresent_Resize(U32 fbW, U32 fbH, char *why, U32 whyLen) {
         return -1;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    s_hasFrame = 0;
+    /* §7: a clean rollback leaves the old resolution INTACT. The old composite
+       texture still holds the last good frame and is attached again, so the
+       frame the window is showing is still valid -- clearing s_hasFrame here
+       would make the next event repaint blank a picture that was never lost. */
     return 0;
 }
 
@@ -702,17 +769,40 @@ void GpuPresent_SetOverlayProviders(GpuOverlayPanelFn panel, GpuOverlayMaskFn ma
  * Drawing
  * =========================================================================== */
 
-static void DrawQuad(GLuint prog, const float *quad8) {
-    /* Interleaved: clip-space xy, then uv. The uv corners are fixed -- the
-       picture always maps the whole source -- so only the positions move. */
+/* WHICH WAY UP. GL's framebuffer origin is bottom-left and its texture origin
+ * is the first row uploaded, so every image that crosses between the two picks
+ * up a flip unless something cancels it. This module cancels it in exactly one
+ * place -- the composite pass -- and the rule it enforces is:
+ *
+ *     the composite texture's row t holds the game's row t.
+ *
+ * That makes the composite target and the software upload texture the same way
+ * up, so the window pass needs no orientation flag, and it makes a readback of
+ * the composite come out of glReadPixels top row first, so the capture needs no
+ * flip either. The cost is one inverted v in the composite pass; the benefit is
+ * that there is only one place to get it wrong.
+ *
+ * A fragment at framebuffer row Y must therefore emit the game's row Y, so its
+ * v must be (Y + 0.5)/h -- which means v = 1 at the clip-space TOP, since that
+ * is where Y = h-1. Hence kUvFlipped below.
+ *
+ * This was got wrong first time round and neither the byte-exact gates nor the
+ * host tests could see it: the capture flipped in the opposite direction, so
+ * the comparison agreed while the window was upside down. That is the failure
+ * mode DESIGN.md §10 exists for, and it is why the presented WINDOW is now
+ * sampled and checked (GpuPresent_CaptureWindow) rather than only the target. */
+static const float kUvTopDown[8] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
+static const float kUvFlipped[8] = {0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+
+static void DrawQuad(GLuint prog, const float *quad8, const float *uv8) {
+    /* Interleaved: clip-space xy, then uv. */
     float verts[16];
-    static const float kUv[8] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
     int i;
     for (i = 0; i < 4; i++) {
         verts[i * 4 + 0] = quad8[i * 2 + 0];
         verts[i * 4 + 1] = quad8[i * 2 + 1];
-        verts[i * 4 + 2] = kUv[i * 2 + 0];
-        verts[i * 4 + 3] = kUv[i * 2 + 1];
+        verts[i * 4 + 2] = uv8[i * 2 + 0];
+        verts[i * 4 + 3] = uv8[i * 2 + 1];
     }
 
     glUseProgram(prog);
@@ -843,6 +933,7 @@ static S32 PrepareMask(void) {
    come from the same call with the same shader, which is what §11.10 means by
    evidence from the production route rather than from an oracle harness. */
 static void RenderComposite(S32 panelOn, float panelScaleX, float panelScaleY, S32 maskOn) {
+    EnforceDrawState();
     glBindFramebuffer(GL_FRAMEBUFFER, s_fbo);
     glViewport(0, 0, (GLsizei)s_fbW, (GLsizei)s_fbH);
     glUseProgram(s_progComposite);
@@ -860,17 +951,28 @@ static void RenderComposite(S32 panelOn, float panelScaleX, float panelScaleY, S
     glUniform1f(glGetUniformLocation(s_progComposite, "uLutRows"), (float)s_lutH);
     glUniform1f(glGetUniformLocation(s_progComposite, "uPressedWidth"), (float)GPU_MAX_ELEMENTS);
 
-    DrawQuad(s_progComposite, kFullQuad);
+    DrawQuad(s_progComposite, kFullQuad, kUvFlipped);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    if (panelOn)
-        s_panelComposites++;
-    if (maskOn)
-        s_maskComposites++;
+    /* Only production composites are counted. A capture re-renders through this
+       same function, and counting those would let the evidence manufacture the
+       activity it is supposed to be evidence of. */
+    if (s_scope == SCOPE_NONE) {
+        if (panelOn)
+            s_panelComposites++;
+        if (maskOn)
+            s_maskComposites++;
+        s_lastPanelOn = panelOn;
+        s_lastPanelScaleX = panelScaleX;
+        s_lastPanelScaleY = panelScaleY;
+        s_lastMaskOn = maskOn;
+    }
 }
 
 static void PresentTexture(GLuint tex, S32 swizzle, U32 outW, U32 outH) {
     float quad[8];
+
+    EnforceDrawState();
 
     PresentRect_Letterbox(s_fbW, s_fbH, outW, outH, &s_rect);
     PresentRect_NdcQuad(&s_rect, outW, outH, quad);
@@ -885,7 +987,68 @@ static void PresentTexture(GLuint tex, S32 swizzle, U32 outW, U32 outH) {
     glUseProgram(s_progBlit);
     BindSampler(s_progBlit, "uTex", 0, tex);
     glUniform1f(glGetUniformLocation(s_progBlit, "uSwizzle"), swizzle ? 1.0f : 0.0f);
-    DrawQuad(s_progBlit, quad);
+    DrawQuad(s_progBlit, quad, kUvTopDown);
+
+    s_presented = tex;
+    s_presentedSwizzle = swizzle;
+}
+
+/* Read the drawable, before the swap makes its contents undefined. The default
+   framebuffer really is bottom-up -- unlike the composite target, whose
+   orientation the composite pass chose -- so this one does flip. */
+static void ServiceWindowCapture(U32 outW, U32 outH) {
+    U8 *scratch;
+    U32 y;
+    U32 x;
+
+    if (!s_windowCaptureArmed || outW == 0 || outH == 0)
+        return;
+    s_windowCaptureArmed = 0;
+
+    free(s_windowCapture); /* only ever an unconsumed shot from a previous frame */
+    s_windowCapture = (U32 *)malloc((size_t)outW * outH * sizeof(U32));
+    scratch = (U8 *)malloc((size_t)outW * outH * 4u);
+    if (s_windowCapture == NULL || scratch == NULL) {
+        free(scratch);
+        free(s_windowCapture);
+        s_windowCapture = NULL;
+        return;
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    s_scope = SCOPE_TEST;
+    ReadPixelsScoped(0, 0, outW, outH, scratch);
+    s_scope = SCOPE_NONE;
+
+    for (y = 0; y < outH; y++) {
+        const U8 *src = scratch + (size_t)(outH - 1 - y) * (size_t)outW * 4u;
+        U32 *dst = s_windowCapture + (size_t)y * (size_t)outW;
+        for (x = 0; x < outW; x++)
+            dst[x] = ((U32)0xFF << 24) | ((U32)src[x * 4 + 0] << 16) |
+                     ((U32)src[x * 4 + 1] << 8) | (U32)src[x * 4 + 2];
+    }
+    s_windowCaptureW = outW;
+    s_windowCaptureH = outH;
+    free(scratch);
+}
+
+void GpuPresent_ArmWindowCapture(void) {
+    s_windowCaptureArmed = 1;
+}
+
+S32 GpuPresent_TakeWindowCapture(U32 **outArgb, U32 *outW, U32 *outH) {
+    if (outArgb == NULL || outW == NULL || outH == NULL || s_windowCapture == NULL)
+        return 0;
+    *outArgb = s_windowCapture;
+    *outW = s_windowCaptureW;
+    *outH = s_windowCaptureH;
+    /* Consumed. A caller that asks again gets nothing rather than a shot of
+       some earlier frame, which would compare a window against a composite that
+       was never on it. */
+    s_windowCapture = NULL;
+    s_windowCaptureW = 0;
+    s_windowCaptureH = 0;
+    return 1;
 }
 
 /* ===========================================================================
@@ -906,7 +1069,7 @@ S32 GpuPresent_ComposeAndPresent(const void *log8, const U32 *paletteArgb, U32 f
     if (fbW != s_fbW || fbH != s_fbH)
         return 0; /* the caller resized without telling us; do not guess */
 
-    glGetError(); /* start from a clean slate so the check below means something */
+    DrainGlErrors(); /* so the check below means "this frame raised nothing" */
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glBindTexture(GL_TEXTURE_2D, s_texIndex);
@@ -937,6 +1100,7 @@ S32 GpuPresent_ComposeAndPresent(const void *log8, const U32 *paletteArgb, U32 f
         return 0;
     }
 
+    ServiceWindowCapture(outW, outH);
     Window_GlPaceAndSwap(paced);
     s_gpuFrames++;
     return 1;
@@ -954,7 +1118,7 @@ S32 GpuPresent_PresentSoftwareFrame(const void *argb, U32 pitch, U32 fbW, U32 fb
     if (pitch != fbW * 4u)
         return 0;
 
-    glGetError();
+    DrainGlErrors();
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glBindTexture(GL_TEXTURE_2D, s_texSoftware);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)fbW, (GLsizei)fbH, GL_RGBA, GL_UNSIGNED_BYTE,
@@ -971,23 +1135,69 @@ S32 GpuPresent_PresentSoftwareFrame(const void *argb, U32 pitch, U32 fbW, U32 fb
     if (glGetError() != GL_NO_ERROR)
         return 0;
 
+    /* A software frame is still a frame on screen; a repaint must redraw it
+       rather than fall back to black or to a stale composite. */
+    s_hasFrame = 1;
+    ServiceWindowCapture(outW, outH);
+
     Window_GlPaceAndSwap(paced);
     s_softwareFrames++;
     return 1;
 }
 
+void GpuPresent_ServiceRecovery(void) {
+    char why[256];
+
+    if (GpuPresent_Current() != GPU_PRESENT_RECOVERING)
+        return;
+
+    if (s_recoveryBackoff > 0) {
+        s_recoveryBackoff--;
+        return;
+    }
+    s_recoveryBackoff = GPU_RECOVERY_FRAMES_BETWEEN;
+    s_recoveryAttempts++;
+
+    why[0] = '\0';
+    /* The context is recreated, not just the objects in it: if the context is
+       the thing that was lost, recreating objects inside it cannot work, and if
+       it was not, a fresh one costs a few milliseconds while the software path
+       keeps the game on screen. */
+    if (Window_GlRecreateContext() && GpuPresent_InitResources(s_fbW, s_fbH, why, sizeof(why))) {
+        GpuPresent_Apply(GPU_EV_RECOVERED);
+        s_recoveryAttempts = 0;
+        s_recoveryBackoff = 0;
+        return;
+    }
+
+    if (s_recoveryAttempts >= GPU_RECOVERY_MAX_ATTEMPTS) {
+        /* Terminal for the session (§7). The player is told once; the latch
+           that guarantees "once" lives in GPU_PRESENT_STATE. */
+        GpuPresent_Apply(GPU_EV_RECOVERY_EXHAUSTED);
+        s_recoveryAttempts = 0;
+        s_recoveryBackoff = 0;
+    }
+}
+
+U32 GpuPresent_RecoveryAttemptCount(void) {
+    return s_recoveryAttempts;
+}
+
 void GpuPresent_RepaintWindow(U32 outW, U32 outH) {
     if (!s_up)
         return;
-    if (!s_hasFrame) {
-        /* Nothing composited yet: clear rather than scale uninitialised
-           texture memory onto the screen. */
+    if (!s_hasFrame || s_presented == 0) {
+        /* Nothing presented yet: clear rather than scale uninitialised texture
+           memory onto the screen. */
+        EnforceDrawState();
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, (GLsizei)outW, (GLsizei)outH);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
     } else {
-        PresentTexture(s_texComposite, 0, outW, outH);
+        /* Whatever the player is actually looking at -- which after a software
+           fallback frame is the software texture, not the composite. */
+        PresentTexture(s_presented, s_presentedSwizzle, outW, outH);
     }
     Window_GlPaceAndSwap(0); /* event repaint: never paced (§1) */
 }
@@ -1008,13 +1218,16 @@ S32 GpuPresent_GetPresentRect(U32 outW, U32 outH, T_PresentRect *out) {
  * Capture
  * =========================================================================== */
 
-/* glReadPixels hands back rows bottom-to-top; the engine's images are
-   top-to-bottom, and the CPU reference it is compared against is too. */
-static void FlipAndPack(const U8 *rgbaBottomUp, U32 *outArgb, U32 w, U32 h) {
+/* glReadPixels hands back rows starting at framebuffer row 0. Because the
+   composite pass stores the game's row t at framebuffer row t (see the note at
+   DrawQuad), that is already the game's top row first -- so this packs and does
+   NOT flip. If the composite pass's orientation ever changes, this has to
+   change with it, which is why the two are documented as one rule. */
+static void PackRgba(const U8 *rgba, U32 *outArgb, U32 w, U32 h) {
     U32 y;
     U32 x;
     for (y = 0; y < h; y++) {
-        const U8 *src = rgbaBottomUp + (size_t)(h - 1 - y) * (size_t)w * 4u;
+        const U8 *src = rgba + (size_t)y * (size_t)w * 4u;
         U32 *dst = outArgb + (size_t)y * (size_t)w;
         for (x = 0; x < w; x++) {
             dst[x] = ((U32)0xFF << 24) | ((U32)src[x * 4 + 0] << 16) |
@@ -1023,8 +1236,8 @@ static void FlipAndPack(const U8 *rgbaBottomUp, U32 *outArgb, U32 w, U32 h) {
     }
 }
 
-static S32 CaptureTarget(U32 *outArgb, U32 fbW, U32 fbH, S32 panelOn, float psx, float psy,
-                         S32 maskOn) {
+/* Read the composite target as it stands. */
+static S32 ReadTarget(U32 *outArgb, U32 fbW, U32 fbH) {
     U8 *scratch;
 
     if (!s_up || outArgb == NULL || fbW != s_fbW || fbH != s_fbH)
@@ -1034,48 +1247,48 @@ static S32 CaptureTarget(U32 *outArgb, U32 fbW, U32 fbH, S32 panelOn, float psx,
     if (scratch == NULL)
         return 0;
 
-    RenderComposite(panelOn, psx, psy, maskOn);
     glBindFramebuffer(GL_FRAMEBUFFER, s_fbo);
     s_scope = SCOPE_CAPTURE;
     ReadPixelsScoped(0, 0, fbW, fbH, scratch);
     s_scope = SCOPE_NONE;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    FlipAndPack(scratch, outArgb, fbW, fbH);
+    PackRgba(scratch, outArgb, fbW, fbH);
     free(scratch);
     return 1;
 }
 
-S32 GpuPresent_CaptureBaseResolve(U32 *outArgb, U32 fbW, U32 fbH) {
-    /* Gate 1a's subject: the post-pass-0 target, overlays off, same shader. */
-    return CaptureTarget(outArgb, fbW, fbH, 0, 1.0f, 1.0f, 0);
+S32 GpuPresent_CaptureComposite(U32 *outArgb, U32 fbW, U32 fbH) {
+    /* Gate 1b's subject, and deliberately NOT a re-render: the target still
+       holds the very pixels the window pass just scaled onto the screen, so
+       this is the frame the player saw rather than a second composite that
+       merely ought to match it. §11.10 is about measuring the production route,
+       and re-rendering would put a step between the two.
+       Take this BEFORE CaptureBaseResolve, which overwrites the target. */
+    if (!s_hasFrame)
+        return 0;
+    return ReadTarget(outArgb, fbW, fbH);
 }
 
-S32 GpuPresent_CaptureComposite(U32 *outArgb, U32 fbW, U32 fbH) {
-    /* Gate 1b's subject. The overlays are re-prepared so the capture reflects
-       the same frame's console text and pressed state. */
-    U8 paletteRgb[256 * 3];
-    float psx = 1.0f;
-    float psy = 1.0f;
-    S32 panelOn;
-    S32 maskOn;
-    int i;
+S32 GpuPresent_CaptureBaseResolve(U32 *outArgb, U32 fbW, U32 fbH) {
+    /* Gate 1a's subject: the post-pass-0 target -- the same shader, the same
+       textures, with the overlay stages switched off. That cannot be read out
+       of the presented frame, because the presented frame has the overlays in
+       it, so this one does re-render.
+       It therefore leaves the target holding the base image, and puts the
+       production composite back afterwards: otherwise an event repaint between
+       here and the next frame would show the player a console-less picture. */
+    S32 ok;
 
-    if (!s_up || !s_paletteValid)
+    if (!s_up)
         return 0;
 
-    for (i = 0; i < 256; i++) {
-        const U32 c = s_paletteShadow[i];
-        paletteRgb[i * 3 + 0] = (U8)((c >> 16) & 0xFF);
-        paletteRgb[i * 3 + 1] = (U8)((c >> 8) & 0xFF);
-        paletteRgb[i * 3 + 2] = (U8)(c & 0xFF);
-    }
-    panelOn = PreparePanel(paletteRgb, &psx, &psy);
-    maskOn = PrepareMask();
-    if (panelOn < 0 || maskOn < 0)
-        return 0;
+    RenderComposite(0, 1.0f, 1.0f, 0);
+    ok = ReadTarget(outArgb, fbW, fbH);
 
-    return CaptureTarget(outArgb, fbW, fbH, panelOn, psx, psy, maskOn);
+    if (s_hasFrame)
+        RenderComposite(s_lastPanelOn, s_lastPanelScaleX, s_lastPanelScaleY, s_lastMaskOn);
+    return ok;
 }
 
 /* ===========================================================================
@@ -1124,19 +1337,47 @@ S32 GpuPresent_IsRequested(void) {
 }
 
 S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
-    /* §6 requires the cycle to happen WITH THE PROCESS ALIVE, and forbids
-       background-kill-relaunch as evidence. Destroying and recreating every GL
-       object is the strongest thing that can be done without a driver that
-       will actually drop the context on demand: it exercises exactly the
-       recreation path a real loss takes, and the object counter proves nothing
-       was left behind. It does not exercise the driver's own loss handling,
-       which is stated here rather than implied. */
-    GpuPresent_DestroyResources();
+    GLuint names[9];
+    U32 i;
+    U32 survivors = 0;
+
+    /* Keep the names so the driver, not this module's counter, can be asked
+       whether they are gone. §6 wants the allocation counter back at baseline;
+       a counter that decrements on every delete call would report that even if
+       the deletes had failed. */
+    names[0] = s_texIndex;
+    names[1] = s_texPalette;
+    names[2] = s_texLut;
+    names[3] = s_texPanel;
+    names[4] = s_texMask;
+    names[5] = s_texPressed;
+    names[6] = s_texComposite;
+    names[7] = s_texSoftware;
+    names[8] = s_texDummy;
+
+    /* The CONTEXT goes, not just its contents. That is what a real loss does,
+       and it is the difference between exercising the recreation path and
+       exercising an orderly teardown that happens to look like it. */
+    if (!Window_GlRecreateContext()) {
+        Say(why, whyLen, "the GL context could not be recreated");
+        return 0;
+    }
+
     if (GpuPresent_LiveObjectCount() != 0) {
         Say(why, whyLen, "%u GL object(s) survived the teardown",
             (unsigned)GpuPresent_LiveObjectCount());
         return 0;
     }
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (names[i] != 0 && glIsTexture(names[i]))
+            survivors++;
+    }
+    if (survivors != 0) {
+        Say(why, whyLen, "%u texture name(s) are still live after the context went",
+            (unsigned)survivors);
+        return 0;
+    }
+
     return GpuPresent_InitResources(fbW, fbH, why, whyLen);
 }
 

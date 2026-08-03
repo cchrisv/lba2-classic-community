@@ -72,6 +72,16 @@ void Window_GlDrawableSize(U32 *outW, U32 *outH);
 /* Pace this present and swap. Called by the GPU presenter, which owns what is
  * drawn but not when it is shown. */
 void Window_GlPaceAndSwap(S32 paced);
+
+/* Destroy the GL context and create a fresh one on the same window.
+ *
+ * This is what a real context loss looks like from the application's side: every
+ * object name from the old context becomes meaningless, and the drawable has to
+ * be re-acquired. It is used by the production recovery path, and by the
+ * test hook §6 requires -- which is why it must work with the process alive.
+ * Returns false if the new context could not be created or made current, which
+ * leaves GPU mode unrecoverable for the session. */
+bool Window_GlRecreateContext(void);
 bool LockRendererTexture(void **pixels, int *pitch);
 void UnlockAndPresentRendererTexture();
 void WindowToSurfaceCoords(S32 windowX, S32 windowY, S32 *surfaceX, S32 *surfaceY);

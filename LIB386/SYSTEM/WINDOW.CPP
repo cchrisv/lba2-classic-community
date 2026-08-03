@@ -341,6 +341,20 @@ static bool CreateGlContext(void) {
     return true;
 }
 
+bool Window_GlRecreateContext(void) {
+    if (sdlGLContext == NULL || sdlWindow == NULL)
+        return false;
+    /* The presenter's objects belong to the context that is about to go, so
+       they are dropped first -- not because the driver needs it (it does not,
+       the names die with the context) but because the module's own bookkeeping
+       has to match, and that bookkeeping is the leak evidence §6 asks for. */
+    GpuPresent_DestroyResources();
+    SDL_GL_MakeCurrent(sdlWindow, NULL);
+    SDL_GL_DestroyContext(sdlGLContext);
+    sdlGLContext = NULL;
+    return CreateGlContext();
+}
+
 static void DestroyGlContext(void) {
     if (sdlGLContext != NULL) {
         GpuPresent_DestroyResources();

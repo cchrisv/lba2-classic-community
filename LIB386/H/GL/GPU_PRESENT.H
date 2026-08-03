@@ -87,6 +87,21 @@ S32 GpuPresent_ComposeAndPresent(const void *log8, const U32 *paletteArgb, U32 f
 S32 GpuPresent_PresentSoftwareFrame(const void *argb, U32 pitch, U32 fbW, U32 fbH, U32 outW,
                                     U32 outH, S32 paced);
 
+/* Drive one step of recovery. Called every frame while the state machine is in
+ * gpu_recovering, from the present path -- so recovery is something the running
+ * game does, not something a console verb does.
+ *
+ * §7's transitions out of gpu_recovering are "resources recreated" and
+ * "recreation failure, retries exhausted", and both need a place to happen.
+ * This is that place: it recreates the GL context and every resource, emits
+ * GPU_EV_RECOVERED on success, and after a bounded number of attempts emits
+ * GPU_EV_RECOVERY_EXHAUSTED, which is terminal for the session. Attempts are
+ * spaced out over frames rather than retried in a tight loop, because the
+ * software path is presenting perfectly good frames in the meantime and a
+ * driver that has just lost a context rarely gives it back in the same
+ * millisecond. */
+void GpuPresent_ServiceRecovery(void);
+
 /* Redraw the last presented picture at a new window size, without composing a
  * new frame. §1's event repaint; never paced. */
 void GpuPresent_RepaintWindow(U32 outW, U32 outH);
@@ -130,9 +145,31 @@ U32 GpuPresent_LiveObjectCount(void);
  * verb. §6 is explicit that background-kill-relaunch is NOT acceptable evidence
  * for context loss: the cycle has to happen with the process alive. */
 
-/* Destroy every GL resource and recreate it, as a context loss would. Returns 1
+/* Destroy the GL CONTEXT and every resource in it, then bring both back.
+ *
+ * Not merely a delete-and-recreate of object names inside a healthy context:
+ * the context itself goes, so every name from it becomes meaningless and the
+ * drawable has to be re-acquired -- which is the condition a real loss creates.
+ * §6 forbids background-kill-relaunch as evidence and requires the cycle to
+ * happen with the process alive, which is exactly what this does.
+ *
+ * After the teardown it also asks the driver, via glIs*, whether the objects
+ * really are gone, rather than trusting this module's own counter. Returns 1
  * if the recreation succeeded. */
 S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen);
+
+/* Capture what is ON THE WINDOW, before the swap, at drawable resolution.
+ *
+ * The composite target is not the screen: between them sit the letterbox, the
+ * scale and the orientation, and an error in any of those is invisible to a
+ * comparison of the target alone. (One was: the first version of the composite
+ * pass presented the picture upside down and every byte-exact gate passed.)
+ * Arm it, present a frame, then take it.
+ *
+ * §9 calls the final scaled presentation an optional product; it is not
+ * optional as evidence. Counted as a scoped readback, never taken unarmed. */
+void GpuPresent_ArmWindowCapture(void);
+S32 GpuPresent_TakeWindowCapture(U32 **outArgb, U32 *outW, U32 *outH);
 
 /* Arm a one-shot failure at a NAMED allocation point (§8 requires names, not
  * indices: allocation order shifts across backends and caching can skip a
@@ -155,6 +192,9 @@ U32 GpuPresent_GpuFrameCount(void);
 U32 GpuPresent_SoftwareFrameCount(void);
 U32 GpuPresent_GpuPanelCompositeCount(void);
 U32 GpuPresent_GpuMaskCompositeCount(void);
+/* Recovery attempts made, so a route can show that recovery was exercised and
+ * bounded rather than silently absent. */
+U32 GpuPresent_RecoveryAttemptCount(void);
 void GpuPresent_ResetCounters(void);
 
 #ifdef __cplusplus

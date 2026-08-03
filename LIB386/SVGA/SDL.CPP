@@ -37,6 +37,11 @@ static PrePresentFn s_overlayPrePresent = NULL;
 static PresentTimingFn s_presentBegin = NULL;
 static PresentTimingFn s_presentEnd = NULL;
 static PostPresentFn s_postPresent = NULL;
+/* §11.10's supporting trace check: "for every measured frame [...] CPU resolve
+   and both framebuffer-mutating callbacks NOT invoked". Counting them here is
+   the only place that can answer it, since this is where they happen. */
+static U32 s_cpuResolves = 0;
+static U32 s_cpuCallbacks = 0;
 static U32 paletteLUT[PAL_MAX_COLORS];
 #if defined(__ANDROID__)
 /* Persistent staging buffer for the Android present path (see
@@ -255,6 +260,13 @@ void SetOverlayPrePresentCallback(PrePresentFn fn) {
     s_overlayPrePresent = fn;
 }
 
+void Video_GetSoftwarePresentCounters(U32 *resolves, U32 *callbacks) {
+    if (resolves)
+        *resolves = s_cpuResolves;
+    if (callbacks)
+        *callbacks = s_cpuCallbacks;
+}
+
 const U32 *Video_GetPaletteLut(void) {
     return paletteLUT;
 }
@@ -323,6 +335,8 @@ static void PresentFrameSoftware() {
 
     U8 *logMem = (U8 *)Log;
 
+    s_cpuResolves++;
+
     for (U32 y = 0; y < ModeDesiredY; ++y) {
         U8 *srcRow = logMem + y * ModeDesiredX;
         U32 *dstRow = (U32 *)((U8 *)stagingPixels + y * stagingPitch);
@@ -340,10 +354,14 @@ static void PresentFrameSoftware() {
             paletteRgb[i * 3 + 1] = (U8)(c >> 8);
             paletteRgb[i * 3 + 2] = (U8)(c);
         }
-        if (s_prePresent)
+        if (s_prePresent) {
+            s_cpuCallbacks++;
             s_prePresent((U32 *)stagingPixels, stagingPitch, ModeResX, ModeResY, paletteRgb);
-        if (s_overlayPrePresent)
+        }
+        if (s_overlayPrePresent) {
+            s_cpuCallbacks++;
             s_overlayPrePresent((U32 *)stagingPixels, stagingPitch, ModeResX, ModeResY, paletteRgb);
+        }
     }
 
     CommitPresentTarget(stagingPixels, stagingPitch);
@@ -361,6 +379,12 @@ static void PresentFrame() {
        resource creation still has to reach the screen, and in GPU mode it
        reaches it through the same GL context and the same letterbox, so
        nothing visibly changes hands. */
+    /* Recovery is driven from here, once per present request, so it happens in
+       the running game rather than only when a console verb asks for it. §7's
+       "recreation failure, retries exhausted -> software_fallback" needs
+       somewhere to actually occur. */
+    GpuPresent_ServiceRecovery();
+
     if (GpuPresent_IsGpuPresenting(GpuPresent_Current())) {
         if (Window_GlPresentFrame(Log, paletteLUT))
             return;

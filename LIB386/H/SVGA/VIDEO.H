@@ -75,6 +75,16 @@ void SetPostPresentCallback(PostPresentFn fn);
  *  (§5), and by the CPU reference the GPU output is compared against. */
 const U32 *Video_GetPaletteLut(void);
 
+/** How many times the CPU has resolved a frame, and how many times the
+ *  framebuffer-mutating pre-present callbacks have run.
+ *
+ *  research/P3-composition-contract-v6.md §11.10 keeps trace assertions as a
+ *  SUPPORTING check alongside the pixel comparison: for every measured frame,
+ *  the CPU resolve and both callbacks must not have been invoked. These two
+ *  counters are how that is answered -- a GPU frame that quietly fell back
+ *  would move them. */
+void Video_GetSoftwarePresentCounters(U32 *resolves, U32 *callbacks);
+
 // -----------------------------------------------------------------------------
 #define Palette(Pal) SetVideoPalette(Pal, 0, 256)
 #define PalOne(col, r, g, b) SetVideoPaletteCol(col, r, g, b)
