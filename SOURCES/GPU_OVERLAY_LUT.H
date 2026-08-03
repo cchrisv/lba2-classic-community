@@ -56,10 +56,28 @@ U8 GpuOverlayLut_Apply(S32 row, U8 base);
  * tests/gpu_overlay_lut, which recomputes independently.
  *
  * Returns 1 when the tables cover the draw path. On 0, `why` (if non-NULL)
- * receives a one-line reason for the log. A fifth blend operation added to the
- * touch overlay without a matching chain fails here, at startup, instead of
- * rendering wrong. */
+ * receives a one-line reason. A fifth blend operation added to the touch
+ * overlay without a matching chain is caught here. */
 S32 GpuOverlayLut_Validate(char *why, U32 whyLen);
+
+/* Run that check once, at startup, and remember the answer. Returns what
+ * Validate returned; the CALLER logs, because this module deliberately links
+ * against nothing (see the note in GPU_OVERLAY_BLEND.H).
+ *
+ * §10 wants an uncovered blend to "fail at startup rather than render wrong".
+ * Failing here means GPU overlay composition is refused for the session and the
+ * presenter uses the software path -- correct, and slower. It does NOT mean the
+ * process exits: killing the game over a renderer capability would be a worse
+ * outcome than the software renderer it already ships with.
+ *
+ * Called from PERSO.CPP once both overlays have registered, which is the first
+ * point at which the whole draw path is known. */
+S32 GpuOverlayLut_Init(char *why, U32 whyLen);
+
+/* 0 until GpuOverlayLut_Init has run and passed, so a presenter that reaches
+ * for GPU overlay composition without the startup check having happened gets
+ * the safe answer rather than the convenient one. */
+S32 GpuOverlayLut_IsUsable(void);
 
 #ifdef __cplusplus
 }

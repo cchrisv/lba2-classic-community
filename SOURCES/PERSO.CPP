@@ -15,6 +15,7 @@
 #include "CONSOLE/CONSOLE.H"
 #include "EXIT_SCREEN.H"
 #include "PERFTRACE.H"
+#include "GPU_OVERLAY_LUT.H"
 #include "TOUCH_INPUT.H"
 #include <SYSTEM/DISCIMG.H>
 #include <SYSTEM/LOG.H>
@@ -3142,6 +3143,20 @@ int main(int argc, char *argv[]) {
     TouchOverlay_Init();
     if (TouchOverlay_IsActive())
         SetOverlayPrePresentCallback(TouchOverlay_Render);
+
+    /* research/P3-composition-contract-v6.md §10: every (alpha, src) combination
+       the overlays can draw must have a lookup table, "enumerated and asserted
+       at init". Both overlays are registered by now, so this is the first point
+       at which the whole draw path is known. A failure costs GPU overlay
+       composition for the session, not the run. */
+    {
+        char lutWhy[192];
+        if (!GpuOverlayLut_Init(lutWhy, sizeof(lutWhy))) {
+            Log_Error("Overlay blend tables do not cover the draw path; GPU overlay "
+                      "composition is disabled for this session.\n\t%s",
+                      lutWhy);
+        }
+    }
 
     /* Perftrace: ring-buffer per-frame timing capture; off by default, opt-in
        via the `perftrace` console verb. See docs/PERFTRACE.md. */

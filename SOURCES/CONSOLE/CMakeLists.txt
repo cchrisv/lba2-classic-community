@@ -2,7 +2,7 @@
 # console library carries the table with it -- tests/console links `console`
 # alone. Neither of these two files pulls in anything further, which is the
 # reason the blend registry lives in the dependency-free module.
-add_library(console CONSOLE.CPP CONSOLE_STATE.CPP CONSOLE_GIVE.CPP
+add_library(console CONSOLE.CPP CONSOLE_PANEL.CPP CONSOLE_STATE.CPP CONSOLE_GIVE.CPP
   ${CMAKE_CURRENT_SOURCE_DIR}/../GPU_OVERLAY_LUT.CPP
   ${CMAKE_CURRENT_SOURCE_DIR}/../GPU_OVERLAY_BLEND.CPP)
 target_include_directories(console PRIVATE

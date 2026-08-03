@@ -63,12 +63,26 @@ void PresentRect_SurfaceToWindow(const T_PresentRect *rect, U32 fbW, U32 fbH, fl
                                  float dpiScaleY, S32 surfX, S32 surfY, float *outWinX,
                                  float *outWinY);
 
-/* The GL viewport for drawing the picture: the same rect, rounded to integers
- * and with the origin flipped to GL's bottom-left. Kept next to the mapping so
- * the two cannot drift apart silently -- they are allowed to differ by at most
- * the rounding, which §11.5's Gate 2 measures. */
-void PresentRect_GlViewport(const T_PresentRect *rect, U32 outH, S32 *vx, S32 *vy, S32 *vw,
-                            S32 *vh);
+/* The picture's corners in GL clip space, for a viewport covering the whole
+ * drawable.
+ *
+ * Deliberately NOT a glViewport rect. glViewport takes integers, so drawing
+ * through one would round the picture to whole pixels while the mapping above
+ * kept the exact rect -- and then what the player clicks and what the player
+ * sees would be described by two different rectangles. Gate 2 (§11.5) is
+ * precisely the requirement that they are one rectangle. Placing the quad's
+ * vertices at exact clip-space coordinates instead keeps the drawn extent equal
+ * to `rect` to the limit of the rasteriser's own pixel-centre rule -- which is
+ * the same rule SDL's renderer applies when it draws its texture into the same
+ * float rect on the software path.
+ *
+ * Writes eight floats: x,y for top-left, top-right, bottom-left, bottom-right,
+ * in that order. */
+void PresentRect_NdcQuad(const T_PresentRect *rect, U32 outW, U32 outH, float *out8);
+
+/* The inverse, for the test that pins the two together: given a clip-space
+ * coordinate pair, the drawable-pixel position it lands on. */
+void PresentRect_NdcToPixel(float ndcX, float ndcY, U32 outW, U32 outH, float *px, float *py);
 
 #ifdef __cplusplus
 }

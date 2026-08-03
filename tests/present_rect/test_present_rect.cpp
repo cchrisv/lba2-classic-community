@@ -237,31 +237,92 @@ static void checkRoundTrip(int winW, int winH, int fbW, int fbH, float dpi, int 
     }
 }
 
-/* The drawn viewport and the mapped rect are allowed to differ only by the
- * integer rounding PresentRect_GlViewport applies -- Gate 2 is geometric, and
- * this is the bound it is measured against. */
-static void checkViewportRounding(int winW, int winH, int fbW, int fbH) {
+/* Gate 2's actual subject: what is DRAWN and what is MAPPED must be the same
+ * rectangle. The quad's clip-space corners are converted back to drawable
+ * pixels and required to reproduce `rect` -- not approximately, but to within
+ * the float round-trip -- so there is no second, rounded rectangle anywhere in
+ * the presenter for the mapping to disagree with. */
+static void checkDrawnEqualsMapped(int winW, int winH, int fbW, int fbH) {
     T_PresentRect rect;
-    S32 vx = 0;
-    S32 vy = 0;
-    S32 vw = 0;
-    S32 vh = 0;
+    float quad[8];
+    float x0;
+    float y0;
+    float x1;
+    float y1;
     PresentRect_Letterbox((U32)fbW, (U32)fbH, (U32)winW, (U32)winH, &rect);
-    PresentRect_GlViewport(&rect, (U32)winH, &vx, &vy, &vw, &vh);
+    PresentRect_NdcQuad(&rect, (U32)winW, (U32)winH, quad);
+    PresentRect_NdcToPixel(quad[0], quad[1], (U32)winW, (U32)winH, &x0, &y0);
+    PresentRect_NdcToPixel(quad[6], quad[7], (U32)winW, (U32)winH, &x1, &y1);
 
-    if (SDL_fabsf((float)vx - rect.x) > 0.5f || SDL_fabsf((float)vw - rect.w) > 0.5f ||
-        SDL_fabsf((float)vh - rect.h) > 0.5f ||
-        SDL_fabsf((float)vy - ((float)winH - (rect.y + rect.h))) > 1.0f) {
-        std::printf("FAIL viewport %dx%d in %dx%d: gl {%d,%d,%d,%d} vs rect "
-                    "{%.4f,%.4f,%.4f,%.4f}\n",
-                    fbW, fbH, winW, winH, (int)vx, (int)vy, (int)vw, (int)vh, rect.x, rect.y,
-                    rect.w, rect.h);
+    /* 1/512 px: far below anything visible, far above float noise at 2560. */
+    if (SDL_fabsf(x0 - rect.x) > 0.002f || SDL_fabsf(y0 - rect.y) > 0.002f ||
+        SDL_fabsf(x1 - (rect.x + rect.w)) > 0.002f ||
+        SDL_fabsf(y1 - (rect.y + rect.h)) > 0.002f) {
+        std::printf("FAIL drawn-vs-mapped %dx%d in %dx%d: quad covers "
+                    "[%.4f,%.4f..%.4f,%.4f], rect is [%.4f,%.4f..%.4f,%.4f]\n",
+                    fbW, fbH, winW, winH, x0, y0, x1, y1, rect.x, rect.y, rect.x + rect.w,
+                    rect.y + rect.h);
         failures++;
     }
-    if (vw < 1 || vh < 1) {
-        std::printf("FAIL viewport %dx%d in %dx%d: degenerate %dx%d\n", fbW, fbH, winW, winH,
-                    (int)vw, (int)vh);
+
+    /* The quad must also be the right way up and non-degenerate: a sign error
+       in the Y flip would still round-trip. */
+    if (!(quad[0] < quad[2]) || !(quad[1] > quad[5])) {
+        std::printf("FAIL quad orientation %dx%d in %dx%d: x %.4f..%.4f y %.4f..%.4f\n", fbW, fbH,
+                    winW, winH, quad[0], quad[2], quad[1], quad[5]);
         failures++;
+    }
+}
+
+/* And the texel a screen pixel DISPLAYS must be the texel a click there MAPS
+ * to, within the offset SDL's own convention already carries:
+ * SDL_RenderCoordinatesFromWindow maps the point p, while the pixel drawn at
+ * column p is sampled at its centre p+0.5. Half a screen pixel, converted to
+ * texels, is fbW/rect.w / 2 -- negligible when the picture is magnified, and
+ * more than a texel when it is shrunk. Plus one for the truncation on each
+ * side.
+ *
+ * The software path carries the identical offset, so this bounds the
+ * divergence rather than removing it. What it does catch is the failure that
+ * matters: a mapping computed against a DIFFERENT rectangle from the one drawn
+ * drifts linearly across the window and blows through this bound long before
+ * the far edge. */
+static void checkDisplayedMatchesMapped(int winW, int winH, int fbW, int fbH) {
+    T_PresentRect rect;
+    int px;
+    int reported = 0;
+    PresentRect_Letterbox((U32)fbW, (U32)fbH, (U32)winW, (U32)winH, &rect);
+    if (rect.w <= 0.0f)
+        return;
+
+    for (px = 0; px < winW; px++) {
+        const float centre = (float)px + 0.5f;
+        int displayed;
+        S32 mapped = 0;
+        S32 unusedY = 0;
+        if (centre < rect.x || centre >= rect.x + rect.w)
+            continue; /* letterbox bar: nothing is displayed there */
+        displayed = (int)(((centre - rect.x) * (float)fbW) / rect.w);
+        if (displayed >= fbW)
+            displayed = fbW - 1;
+        PresentRect_WindowToSurface(&rect, (U32)fbW, (U32)fbH, 1.0f, 1.0f, (float)px, 0.0f, &mapped,
+                                    &unusedY);
+        {
+            const float texelsPerScreenPixel = (float)fbW / rect.w;
+            const int bound = 1 + (int)(texelsPerScreenPixel * 0.5f + 0.5f);
+            const int delta = displayed - (int)mapped;
+            if (delta <= bound && delta >= -bound)
+                continue;
+        }
+        {
+            if (!reported) {
+                std::printf("FAIL displayed-vs-mapped %dx%d in %dx%d at column %d: displays "
+                            "texel %d, maps to %d\n",
+                            fbW, fbH, winW, winH, px, displayed, (int)mapped);
+                failures++;
+                reported = 1;
+            }
+        }
     }
 }
 
@@ -296,7 +357,8 @@ int main() {
         for (int w = 0; w < kWindowCount; w++) {
             checkRectAgreesWithSdl(kWindows[w].w, kWindows[w].h, kModes[m].w, kModes[m].h);
             checkMappingAgreesWithSdl(kWindows[w].w, kWindows[w].h, kModes[m].w, kModes[m].h);
-            checkViewportRounding(kWindows[w].w, kWindows[w].h, kModes[m].w, kModes[m].h);
+            checkDrawnEqualsMapped(kWindows[w].w, kWindows[w].h, kModes[m].w, kModes[m].h);
+            checkDisplayedMatchesMapped(kWindows[w].w, kWindows[w].h, kModes[m].w, kModes[m].h);
             /* dpi 1.0 is the ordinary display; 2.0 is a Retina/hidpi window,
                where SDL reports input in points and the GL viewport is in
                pixels -- the case a points-vs-pixels mix-up would break. */

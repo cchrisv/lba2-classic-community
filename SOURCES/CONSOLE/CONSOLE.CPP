@@ -1,5 +1,6 @@
 #include "CONSOLE.H"
 #include "CHEATCOD.H"
+#include "CONSOLE_PANEL.H"
 #include "GPU_OVERLAY_LUT.H"
 
 #include <GL/GPU_OVERLAY.H>
@@ -1070,39 +1071,8 @@ static void utf8_to_cp437(const char *src, char *dst, size_t dstsz) {
     dst[o] = '\0';
 }
 
-/* Palette-independent RGB for the reserved console inks (see CONSOLE_COL_*). Any
- * other ink is drawn from the scene palette by the compositor; only these
- * reserved values resolve here, so "warn is yellow" / "banner is cyan" holds in
- * every scene. */
-static void console_fixed_rgb(U8 idx, U8 *r, U8 *g, U8 *b) {
-    switch (idx) {
-    case CONSOLE_COL_BANNER:
-        *r = 90;
-        *g = 215;
-        *b = 220;
-        break; /* cyan (matches the terminal sink's bookend colour) */
-    case CONSOLE_COL_DEBUG:
-        *r = 130;
-        *g = 130;
-        *b = 130;
-        break; /* dim grey */
-    case CONSOLE_COL_WARN:
-        *r = 235;
-        *g = 205;
-        *b = 50;
-        break; /* yellow */
-    case CONSOLE_COL_ERROR:
-        *r = 235;
-        *g = 70;
-        *b = 60;
-        break; /* red */
-    default:
-        *r = 255;
-        *g = 255;
-        *b = 255;
-        break;
-    }
-}
+/* Palette-independent RGB for the reserved console inks now lives in
+ * CONSOLE_PANEL.CPP, next to the compositor that is its only consumer. */
 
 /* Record a drawn row (CP437 bytes) into the snapshot used for mouse selection. */
 static void record_row(int rowIdx, const char *cp437, int len) {
@@ -1283,12 +1253,11 @@ static int PreparePanel(U32 width, U32 height) {
     return 1;
 }
 
-/* Turn the drawn panel into the op image. This is the single description both
-   compositors work from. */
+/* Turn the drawn panel into the op image. The composition itself lives in
+   CONSOLE_PANEL.CPP so a host test can drive it without a console; this is the
+   adapter from the renderer's private state to that function's inputs. */
 static int BuildPanelOps(const U8 *palette_rgb) {
-    const U8 *borderCol = palette_rgb + (CONSOLE_TEXT_COLOUR * 3);
-    U32 y;
-    U32 x;
+    T_ConsolePanelSrc src;
 
     if (s_panelOps == NULL || s_panelW != s_r.w || s_panelH != s_r.h) {
         free(s_panelOps);
@@ -1302,95 +1271,19 @@ static int BuildPanelOps(const U8 *palette_rgb) {
         s_panelH = s_r.h;
     }
 
-    for (y = 0; y < s_r.h; y++) {
-        U8 *dstRow = s_panelOps + (size_t)y * (size_t)s_r.w * 4u;
-        U8 *srcRow = s_r.buf + y * s_r.w;
-        /* Per-row selection span (cells in [rs, re) invert). Hoisted out of the x
-         * loop because the row index is constant across the scanline. */
-        int srow = (int)(y / CONSOLE_LINE_HEIGHT);
-        int rs = (srow < s_r.row_count && srow < CONSOLE_MAX_ROWS) ? s_r.row_sel_start[srow] : -1;
-        int re = (rs >= 0) ? s_r.row_sel_end[srow] : -1;
-        for (x = 0; x < s_r.w; x++) {
-            U8 idx = srcRow[x];
-            U8 *cell = dstRow + (size_t)x * 4u;
-            int scol = ((S32)x >= 8) ? (int)((x - 8) / 8) : -1;
-            int selected = (rs >= 0 && scol >= rs && scol < re);
+    src.indexed = s_r.buf;
+    src.w = s_r.w;
+    src.h = s_r.h;
+    src.lineHeight = CONSOLE_LINE_HEIGHT;
+    src.rowCount = s_r.row_count;
+    src.selStart = s_r.row_sel_start;
+    src.selEnd = s_r.row_sel_end;
+    src.selRowCap = CONSOLE_MAX_ROWS;
+    src.paletteRgb = palette_rgb;
+    src.textColour = CONSOLE_TEXT_COLOUR;
 
-            /* Bottom border line of the console panel (drawn first so a selection on
-             * the input row can't paint over it). */
-            if (y + 1 == s_r.h) {
-                cell[0] = borderCol[0];
-                cell[1] = borderCol[1];
-                cell[2] = borderCol[2];
-                cell[3] = GPU_OVERLAY_OP_OPAQUE;
-            }
-            /* Selection: inverted block. Selected cells render opaque (paper bright,
-             * glyph dark), so the highlight reads the same over any scene. */
-            else if (selected) {
-                U8 v = (idx == 0) ? (U8)230 /* selection bar */ : (U8)20 /* selected glyph */;
-                cell[0] = v;
-                cell[1] = v;
-                cell[2] = v;
-                cell[3] = GPU_OVERLAY_OP_OPAQUE;
-            } else if (idx == 0) {
-                /* Background: darken the game image underneath. The only op here
-                 * that depends on what is already on screen. */
-                cell[0] = 0;
-                cell[1] = 0;
-                cell[2] = 0;
-                cell[3] = (U8)(GPU_OVERLAY_OP_LUT0 + GPU_LUT_ROW_CONSOLE_DARKEN);
-            } else if (idx >= CONSOLE_COL_BANNER && idx <= CONSOLE_COL_ERROR) {
-                /* Reserved console inks (banner/severity): fixed RGB. */
-                U8 r;
-                U8 g;
-                U8 b;
-                console_fixed_rgb(idx, &r, &g, &b);
-                cell[0] = r;
-                cell[1] = g;
-                cell[2] = b;
-                cell[3] = GPU_OVERLAY_OP_OPAQUE;
-            } else {
-                /* Text: solid colour from current palette. */
-                const U8 *c = palette_rgb + (idx * 3);
-                cell[0] = c[0];
-                cell[1] = c[1];
-                cell[2] = c[2];
-                cell[3] = GPU_OVERLAY_OP_OPAQUE;
-            }
-        }
-    }
+    ConsolePanel_BuildOps(&src, s_panelOps);
     return 1;
-}
-
-/* The software compositor: the op image applied to the ARGB framebuffer. */
-static void ApplyPanelOps(U32 *frameBuffer, U32 pitch) {
-    U32 y;
-    U32 x;
-
-    for (y = 0; y < s_panelH; y++) {
-        U32 *dstRow = (U32 *)((U8 *)frameBuffer + y * pitch);
-        const U8 *opRow = s_panelOps + (size_t)y * (size_t)s_panelW * 4u;
-        for (x = 0; x < s_panelW; x++) {
-            const U8 *cell = opRow + (size_t)x * 4u;
-            U8 r;
-            U8 g;
-            U8 b;
-            if (cell[3] == GPU_OVERLAY_OP_OPAQUE) {
-                r = cell[0];
-                g = cell[1];
-                b = cell[2];
-            } else if (cell[3] == GPU_OVERLAY_OP_NONE) {
-                continue;
-            } else {
-                const S32 row = (S32)cell[3] - GPU_OVERLAY_OP_LUT0;
-                const U32 base = dstRow[x];
-                r = GpuOverlayLut_Apply(row, (U8)((base >> 16) & 0xFF));
-                g = GpuOverlayLut_Apply(row, (U8)((base >> 8) & 0xFF));
-                b = GpuOverlayLut_Apply(row, (U8)(base & 0xFF));
-            }
-            dstRow[x] = ((U32)0xFF << 24) | ((U32)r << 16) | ((U32)g << 8) | b;
-        }
-    }
 }
 
 void Console_WritePpm(const U32 *frameBuffer, U32 pitch, U32 width, U32 height) {
@@ -1438,7 +1331,7 @@ void Console_PrePresent(U32 *frameBuffer, U32 pitch, U32 width, U32 height, cons
         return;
     if (!BuildPanelOps(palette_rgb))
         return;
-    ApplyPanelOps(frameBuffer, pitch);
+    ConsolePanel_ApplyOps(frameBuffer, pitch, s_panelOps, s_panelW, s_panelH);
 }
 
 S32 Console_GetGpuPanel(U32 fbWidth, U32 fbHeight, const U8 *palette_rgb, T_GpuOverlayPanel *out) {

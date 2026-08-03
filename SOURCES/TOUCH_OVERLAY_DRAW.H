@@ -112,10 +112,15 @@ S32 TouchDraw_ButtonRect(U32 index, U32 width, U32 height, S32 *x0, S32 *y0, S32
  * Returns 1 on success, and 0 if any pixel would be covered by more than one
  * button. That case is not merely unhandled -- it is unrepresentable: a pixel
  * covered twice receives a chain of six operations that no single table row
- * describes. The buttons do not overlap at any legal framebuffer size (proved
- * exhaustively by tests/touch_overlay_mask), so this is a guard on an
- * impossible state rather than a live branch; the caller degrades to CPU
- * overlay composition, which §10 permits as a runtime degradation. */
+ * describes.
+ *
+ * IT IS REACHABLE. tests/touch_overlay_mask enumerates the legal framebuffer
+ * sizes exhaustively and finds five heights -- 205, 215, 225, 235, 245 -- where
+ * the D-pad's UP button and its LEFT/RIGHT neighbours share a row, because the
+ * 0.004 gap between them is under one pixel below height 250. That is a
+ * property of the shipped layout, not of this code, and it is why the caller
+ * must fall back to CPU overlay composition rather than skip the overlay. No
+ * production mode and none of the §8 matrix's twelve is in the set. */
 S32 TouchDraw_BuildMask(U8 *mask, U32 width, U32 height);
 
 /* Composite the overlay onto an ARGB framebuffer using the mask. This is the

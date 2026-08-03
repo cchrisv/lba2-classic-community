@@ -121,31 +121,37 @@ void PresentRect_SurfaceToWindow(const T_PresentRect *rect, U32 fbW, U32 fbH, fl
     *outWinY = (rect->y + (((float)surfY + 0.5f) * rect->h) / (float)fbH) / dpiScaleY;
 }
 
-void PresentRect_GlViewport(const T_PresentRect *rect, U32 outH, S32 *vx, S32 *vy, S32 *vw,
-                            S32 *vh) {
-    S32 x;
-    S32 y;
-    S32 w;
-    S32 h;
+void PresentRect_NdcQuad(const T_PresentRect *rect, U32 outW, U32 outH, float *out8) {
+    float left;
+    float right;
+    float top;
+    float bottom;
 
-    if (rect == NULL || vx == NULL || vy == NULL || vw == NULL || vh == NULL)
+    if (rect == NULL || out8 == NULL || outW == 0 || outH == 0)
         return;
 
-    x = (S32)floorf(rect->x + 0.5f);
-    y = (S32)floorf(rect->y + 0.5f);
-    w = (S32)floorf(rect->w + 0.5f);
-    h = (S32)floorf(rect->h + 0.5f);
+    /* Pixel space -> clip space. X grows right in both; Y grows DOWN in pixel
+       space and UP in clip space, hence the sign flip. */
+    left = (2.0f * rect->x) / (float)outW - 1.0f;
+    right = (2.0f * (rect->x + rect->w)) / (float)outW - 1.0f;
+    top = 1.0f - (2.0f * rect->y) / (float)outH;
+    bottom = 1.0f - (2.0f * (rect->y + rect->h)) / (float)outH;
 
-    if (w < 1)
-        w = 1;
-    if (h < 1)
-        h = 1;
+    out8[0] = left;
+    out8[1] = top;
+    out8[2] = right;
+    out8[3] = top;
+    out8[4] = left;
+    out8[5] = bottom;
+    out8[6] = right;
+    out8[7] = bottom;
+}
 
-    *vx = x;
-    /* GL's origin is bottom-left; the rect is measured from the top. */
-    *vy = (S32)outH - (y + h);
-    *vw = w;
-    *vh = h;
+void PresentRect_NdcToPixel(float ndcX, float ndcY, U32 outW, U32 outH, float *px, float *py) {
+    if (px == NULL || py == NULL)
+        return;
+    *px = (ndcX + 1.0f) * 0.5f * (float)outW;
+    *py = (1.0f - ndcY) * 0.5f * (float)outH;
 }
 
 #ifdef __cplusplus

@@ -16,6 +16,7 @@ extern "C" {
 
 static U8 s_lut[GPU_OVERLAY_LUT_WIDTH * GPU_OVERLAY_LUT_ROWS];
 static S32 s_built = 0;
+static S32 s_usable = 0;
 
 /* One touch operation applied to a destination byte. The source is achromatic
    for every operation in the table (asserted by GpuOverlayLut_Validate), so one
@@ -79,6 +80,17 @@ U8 GpuOverlayLut_Apply(S32 row, U8 base) {
     if (!s_built)
         Build();
     return s_lut[row * GPU_OVERLAY_LUT_WIDTH + (S32)base];
+}
+
+S32 GpuOverlayLut_Init(char *why, U32 whyLen) {
+    s_usable = GpuOverlayLut_Validate(why, whyLen);
+    if (s_usable)
+        (void)GpuOverlayLut_Table(); /* build now, not on the first frame */
+    return s_usable;
+}
+
+S32 GpuOverlayLut_IsUsable(void) {
+    return s_usable;
 }
 
 S32 GpuOverlayLut_Validate(char *why, U32 whyLen) {

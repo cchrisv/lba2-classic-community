@@ -83,8 +83,20 @@ typedef struct {
     U32 elementCount;
 } T_GpuOverlayMask;
 
-/* Return 1 when the overlay should be composited this frame and `out` has been
- * filled; 0 to skip it entirely.
+/* THREE answers, not two:
+ *
+ *    1  composite this overlay; `out` is filled.
+ *    0  nothing to composite -- the overlay is hidden or empty. Skipping it is
+ *       correct and the frame is still design A.
+ *   -1  the overlay IS visible but cannot be expressed in this format. The
+ *       presenter must NOT skip it: dropping a visible overlay is a wrong
+ *       frame, not a degradation. It falls back to the software present for
+ *       this mode, which §10 permits as a runtime degradation (and which,
+ *       per §2, does not satisfy P3's exit while it is in force).
+ *
+ * The distinction exists because it was got wrong once: a provider that
+ * returned 0 for "cannot represent" would silently erase the touch controls at
+ * the framebuffer heights where the button layout overlaps itself.
  *
  * The frame context is passed in rather than read from globals so the providers
  * answer for the frame being composited -- the same reason the existing

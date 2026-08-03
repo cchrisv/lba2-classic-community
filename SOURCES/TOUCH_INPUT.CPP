@@ -409,9 +409,10 @@ void TouchOverlay_FreeMask(void) {
 
 S32 TouchOverlay_GetGpuMask(U32 fbWidth, U32 fbHeight, T_GpuOverlayMask *out) {
     if (out == NULL || !s_active)
-        return 0;
+        return 0; /* hidden: nothing to composite, and that is correct */
     if (!EnsureMask(fbWidth, fbHeight))
-        return 0;
+        return -1; /* visible but not describable -- the caller must fall back,
+                      never skip; see GL/GPU_OVERLAY.H */
 
     SyncPressedBytes();
 
