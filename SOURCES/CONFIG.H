@@ -17,7 +17,12 @@ extern void Config_RequestCapture(const char *path);
    (menu PCX into Screen) that MenuConfig expects from its normal in-game
    invocation path (Main Menu → Options → Controls). Use from the harness
    when MenuConfig is invoked directly without the surrounding menu chain. */
-extern void Config_MainCapture(const char *path);
+/* startRow places focus before the screen is drawn, or -1 to leave it wherever
+   the player last left it. Its real purpose is the scrolled window: the list is
+   paginated above 480 px, so a capture that could only ever show focus at row 0
+   could only ever photograph the first page, and the scrolling this hook exists
+   to verify would be invisible to it. */
+extern void Config_MainCapture(const char *path, S32 startRow);
 //▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 extern void MenuGamepadConfig(void);
 //▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀

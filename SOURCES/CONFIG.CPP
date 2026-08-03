@@ -69,22 +69,35 @@ S32 SelectKey = 0;
    at larger framebuffers -- so 1080p showed a postage stamp of 8-px text in the
    middle of the screen. Every metric now multiplies by an integer scale.
 
-   CFG_SCALE is content-capped, not just height-derived: 36 rows at a scaled
-   pitch would need ~1225 px at scale 3, more than 1080p has, which would push
-   the accept/cancel row off-screen. UiScale_FitRows returns the largest integer
-   scale whose content actually fits. At 640x480 every value below resolves to
-   the original literals, so the classic layout is unchanged. */
+   CFG_SCALE is content-capped, not just height-derived. It used to be capped
+   against all MAX_INPUT rows, which meant a resolution that could not show 36
+   scaled rows at once was pinned to scale 1 forever -- 1280x720 needed ~950 px
+   for the list alone, so it kept 8-px text on a 720-px screen. The list now
+   scrolls, so the cap only has to guarantee a WINDOW worth reading, and the
+   scale is free to follow the framebuffer. */
 /* Chrome is 115 at scale 1, not 55: CFG_Y0 10 + list remainder 35 + list->menu
    gap 5 + menu block 40 + menu->status gap 5 + status block 20. Understating it
    let scale 2 pass at 900-px heights and pushed the status block off-screen. */
-#define CFG_SCALE ((S32)UiScale_FitRows(MAX_INPUT, 10, 115, ModeDesiredY))
+
+/* Smallest window worth scaling up for. Below this the player is scrolling
+   more than reading, so the extra legibility is not worth the lost context and
+   the scale steps down instead. */
+#define CFG_MIN_ROWS 8
+
+#define CFG_SCALE ((S32)UiScale_FitRows(CFG_MIN_ROWS, 10, 115, ModeDesiredY))
+
+/* Rows of the action list on screen at once. At 640x480 this is all 36, so the
+   window covers the whole list, s_configScroll never leaves 0, and every path
+   below reduces to the classic layout unchanged. */
+#define CFG_VISIBLE_ROWS                                                       \
+    ((S32)UiScale_VisibleRows((U32)CFG_SCALE, 10, 115, ModeDesiredY, MAX_INPUT))
 #define CFG_HALFW (310 * CFG_SCALE)
 #define CFG_ROW (10 * CFG_SCALE)
 
 #define CFG_X0 ((S32)ModeDesiredX / 2 - CFG_HALFW)
 #define CFG_Y0 (10 * CFG_SCALE)
 #define CFG_X1 ((S32)ModeDesiredX / 2 + CFG_HALFW)
-#define CFG_Y1 (CFG_Y0 + MAX_INPUT * CFG_ROW + 35 * CFG_SCALE)
+#define CFG_Y1 (CFG_Y0 + CFG_VISIBLE_ROWS * CFG_ROW + 35 * CFG_SCALE)
 
 #define ACTION_X (CFG_X0 + 20 * CFG_SCALE)
 #define KEY1_X (CFG_X0 + 371 * CFG_SCALE)
@@ -103,6 +116,32 @@ S32 SelectKey = 0;
 // Set while drawing / using the gamepad remap screen (footer text differs;
 // layout height stays the same so the bottom menu stays within 480px).
 static S32 s_ConfigGamepadTripleFooter = 0;
+
+/* Index of the first action row on screen. Always 0 when the whole list fits
+   (CFG_VISIBLE_ROWS == MAX_INPUT), which is every 480-px framebuffer. */
+static S32 s_configScroll = 0;
+
+/* Scroll the window so the focused row is on screen. Returns TRUE when the
+   window actually moved, which tells the caller to repaint the whole list
+   rather than the usual two-row touch-up.
+
+   Focus on the three menu rows below the list leaves the window alone: they are
+   always on screen, so scrolling for them would yank the list out from under
+   the player for no reason -- including on the wrap from the first action row
+   up into the footer, which would otherwise slam the list to its end. */
+static S32 ConfigScrollFollow(void) {
+    const S32 memo = s_configScroll;
+
+    if (SelectConfig >= MAX_INPUT)
+        return FALSE;
+
+    s_configScroll = (S32)UiScale_ScrollFollow((U32)s_configScroll,
+                                               (U32)SelectConfig,
+                                               (U32)CFG_VISIBLE_ROWS,
+                                               (U32)MAX_INPUT);
+
+    return s_configScroll != memo;
+}
 
 /* old colors (Programmer's colors !)
 #define COUL_TXT        (12*16+11)
@@ -368,9 +407,20 @@ void InitKeyStrings(void) {
 //▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 void DrawOneConfig(S32 n) {
     char string[100];
-    S32 y = CFG_Y0 + 30 * CFG_SCALE + n * CFG_ROW;
+    /* Position by window row, not list index. Rows outside the window are not
+       drawn at all -- clipping them at the panel edge instead would still cost
+       a full-width CopyBlock + ShadeBoxBlk per off-screen row, 12 of them per
+       repaint at 1080p, and would leave BoxStaticAdd registering dirty
+       rectangles for pixels nobody can see. */
+    const S32 row = n - s_configScroll;
+    S32 y;
     S32 x = ACTION_X;
     S32 x0, y0, x1, y1;
+
+    if (row < 0 || row >= CFG_VISIBLE_ROWS)
+        return;
+
+    y = CFG_Y0 + 30 * CFG_SCALE + row * CFG_ROW;
 
     // Action
 
@@ -636,6 +686,32 @@ void DrawScreenConfig(S32 gamepadTripleFooter) {
     GetMultiText(START_MENUS_TXT + CFG_TXT_KEY2, string);
     GraphPrintf(FALSE, KEY2_X, CFG_Y0 + 7 * CFG_SCALE, string);
 
+    /* Range indicator, right-aligned in the Action header, only when the list
+       is actually windowed. Without it a scrolling list reads as a complete one
+       that mysteriously changes contents: the rows move, but nothing on screen
+       says how much list there is or where in it you are. Numbers rather than
+       arrow glyphs because the face is CP850 and a caret would be the only
+       symbol on a screen made of words.
+
+       Suppressed entirely at 640x480, where the window is the whole list -- the
+       classic layout gains nothing from being told it shows 1-36 of 36. */
+    if (CFG_VISIBLE_ROWS < MAX_INPUT) {
+        char range[32];
+        S32 rx;
+
+        snprintf(range, sizeof(range), "%d-%d/%d", (int)(s_configScroll + 1),
+                 (int)(s_configScroll + CFG_VISIBLE_ROWS), (int)MAX_INPUT);
+
+        /* Width must carry CFG_SCALE: the glyphs are scaled, so measuring in
+           unscaled SizeChar would under-shoot and run the text off the panel. */
+        rx = KEY1_X - 11 * CFG_SCALE - 5 * CFG_SCALE
+             - (S32)strlen(range) * (S32)SizeChar * CFG_SCALE;
+
+        CoulText(COUL_STATUS, -1);
+        GraphPrintf(FALSE, rx, CFG_Y0 + 7 * CFG_SCALE, range);
+        CoulText(COUL_CADRE, -1);
+    }
+
     // Menu
 
     DrawCadreConfig(CFG_MENU_X0, CFG_MENU_Y0, CFG_MENU_X1, CFG_MENU_Y1, FALSE);
@@ -644,7 +720,7 @@ void DrawScreenConfig(S32 gamepadTripleFooter) {
 
     DrawStatusConfig(STATUS_MENU);
 
-    for (n = 0; n < MAX_INPUT; n++) {
+    for (n = s_configScroll; n < s_configScroll + CFG_VISIBLE_ROWS && n < MAX_INPUT; n++) {
         DrawOneConfig(n);
     }
 
@@ -732,7 +808,7 @@ void Config_RequestCapture(const char *path) {
 
    Menu_MainCapture (GAMEMENU.CPP:2509) leaks both and should get the same
    treatment; it is a separate pre-existing defect, not a licence for this one. */
-void Config_MainCapture(const char *path) {
+void Config_MainCapture(const char *path, S32 startRow) {
     char tmpFilePathScreen[ADELINE_MAX_PATH];
     /* Saved before InitDial(0) so the scene's bank can be put back on exit.
        -1 means no bank was ever loaded, and there is nothing to restore. */
@@ -743,6 +819,9 @@ void Config_MainCapture(const char *path) {
        we use theirs untouched. See ANIMTEX.CPP's PlasmaMenuActive. */
     const S32 ownplasma = !PlasmaMenuActive;
     U8 memoplasmacolors[PLASMA_MENU_MAX_COLORS];
+
+    if (startRow >= 0)
+        SelectConfig = (startRow < MAX_INPUT + 3) ? startRow : MAX_INPUT + 2;
 
     StopSpeak();
     InitDial(0);
@@ -799,6 +878,11 @@ void MenuConfig(void) {
         InitKeyStrings();
 
     PaletteSync(PtrPalNormal);
+
+    /* SelectConfig persists between visits, so open the window on wherever the
+       player left focus rather than at the top with focus off-screen. */
+    s_configScroll = 0;
+    ConfigScrollFollow();
 
     DrawScreenConfig(0);
 
@@ -1051,7 +1135,13 @@ void MenuConfig(void) {
         }
 
         if (oldselect != SelectConfig) {
-            DrawOneConfigMenu(oldselect);
+            /* Moving focus off the window's edge scrolls, which changes every
+               row's position -- so the usual "un-highlight the row we left"
+               touch-up is not enough and the list is repainted whole. */
+            if (ConfigScrollFollow())
+                DrawScreenConfig(s_ConfigGamepadTripleFooter);
+            else
+                DrawOneConfigMenu(oldselect);
             oldselect = SelectConfig;
         }
 
@@ -1162,6 +1252,11 @@ void MenuGamepadConfig(void) {
     PaletteSync(PtrPalNormal);
 
     InitGamepadKeyStrings();
+
+    /* Same as MenuConfig: open on the retained focus, not the top. */
+    s_configScroll = 0;
+    ConfigScrollFollow();
+
     DrawScreenConfig(1);
 
     WaitNoInput();
@@ -1389,7 +1484,13 @@ void MenuGamepadConfig(void) {
         }
 
         if (oldselect != SelectConfig) {
-            DrawOneConfigMenu(oldselect);
+            /* Moving focus off the window's edge scrolls, which changes every
+               row's position -- so the usual "un-highlight the row we left"
+               touch-up is not enough and the list is repainted whole. */
+            if (ConfigScrollFollow())
+                DrawScreenConfig(s_ConfigGamepadTripleFooter);
+            else
+                DrawOneConfigMenu(oldselect);
             oldselect = SelectConfig;
         }
 

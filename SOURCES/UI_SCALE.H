@@ -60,6 +60,46 @@ U32 UiScale_FitRows(U32 rows, U32 rowPitchAtScale1, U32 chromeAtScale1,
 U32 UiScale_FitRowsFrom(U32 ceiling, U32 rows, U32 rowPitchAtScale1,
                         U32 chromeAtScale1, U32 availableHeight);
 
+/* How many rows of a scrolling list fit in `availableHeight` at `scale`, capped
+ * at `maxRows`.
+ *
+ * The companion to UiScale_FitRows, and the two express opposite policies for
+ * the same conflict between legibility and list length:
+ *
+ *   - UiScale_FitRows shrinks the TEXT until the whole list fits. Right for a
+ *     screen that must show everything at once.
+ *   - This keeps the text at the chosen scale and shows a WINDOW onto the list.
+ *     Right for a screen whose caller can scroll, which is what lets the config
+ *     screen's 36 actions benefit from scale 2 at 720p: capping the scale to fit
+ *     all 36 pinned that resolution at scale 1 forever (DESIGN.md §4).
+ *
+ * Returns at least 1 whenever maxRows is non-zero, including when chrome alone
+ * overflows the framebuffer: a visible focused row beats an empty panel, and
+ * such a screen has a layout problem that a row count cannot fix.
+ *
+ * Pure; host-tested.
+ */
+U32 UiScale_VisibleRows(U32 scale, U32 rowPitchAtScale1, U32 chromeAtScale1,
+                        U32 availableHeight, U32 maxRows);
+
+/* New first-visible-row index that brings `selected` into a `visible`-row window
+ * over a `total`-row list, given the current `scroll`.
+ *
+ * Minimal movement: a selection already inside the window does not move it, so
+ * the list stays put while the player walks around within a page and scrolls
+ * only when focus would otherwise leave the screen. Returns 0 whenever the
+ * whole list fits, which is what keeps the un-paginated 640x480 layout
+ * bit-identical rather than merely equivalent.
+ *
+ * Callers own the question of what `selected` means when focus is somewhere
+ * other than the list (the config screen's footer rows, for instance) -- this
+ * only answers where the window goes for a row in the list.
+ *
+ * Pure; host-tested, which is the point of it living here rather than inline in
+ * the screen: the transitions are the part most likely to regress.
+ */
+U32 UiScale_ScrollFollow(U32 scroll, U32 selected, U32 visible, U32 total);
+
 /* Current scale, derived from the live framebuffer (ModeDesiredY). Recomputed
    rather than cached, so a runtime resolution switch (Res_Switch) is picked up
    without a separate invalidation path. */
