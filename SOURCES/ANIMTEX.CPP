@@ -276,6 +276,24 @@ void DoTextureAnimation() {
 /*══════════════════════════════════════════════════════════════════════════*/
 S32 PlasmaMenuIndex;
 
+/* TRUE between InitPlasmaMenu() and ClearPlasmaMenu().
+ *
+ * This exists so a nested caller can tell "no plasma is set up, I must do it
+ * myself and tear it down after" from "an outer caller already owns the
+ * plasma, leave it alone". PlasmaMenuIndex cannot express that: 0 is both a
+ * valid plasma slot and its pre-init value, so a caller inspecting it has no
+ * way to know whether slot 0 holds the plasma or an unrelated scene effect.
+ *
+ * The distinction matters because the pairing is not refcounted. A nested
+ * InitPlasmaMenu() looks at TexEffectList[NbTexEffects] -- the slot AFTER the
+ * live plasma -- so it registers a SECOND plasma and overwrites
+ * PlasmaMenuIndex; the nested ClearPlasmaMenu() then rewinds NbTexEffects to
+ * the new index, and the outer caller's own ClearPlasmaMenu() can no longer
+ * find its original registration. Callers that may run nested (the harness
+ * capture hooks in CONFIG.CPP / GAMEMENU.CPP) must therefore skip both calls
+ * when this is already TRUE. */
+S32 PlasmaMenuActive = FALSE;
+
 void InitPlasmaMenu(void) {
     S32 n;
     U8 *ptr;
@@ -332,6 +350,14 @@ void InitPlasmaMenu(void) {
     } else {
         NbTexEffects = PlasmaMenuIndex + 1;
     }
+
+    /* Claim ownership only if the plasma really got registered. The allocate
+       branch above goes through ScanTextureAnimation, which returns without
+       registering anything when its Malloc fails; a flag set TRUE regardless
+       would make a later nested caller skip its own setup and then dereference
+       a NULL PtrStruct in SelectPlasmaBank. Covers the reactivate branch too,
+       where the slot is occupied by construction. */
+    PlasmaMenuActive = (TexEffectList[PlasmaMenuIndex].PtrStruct != NULL);
 }
 
 /*══════════════════════════════════════════════════════════════════════════*/
@@ -365,6 +391,39 @@ void SelectPlasmaBank(U8 bank) {
 
 void ClearPlasmaMenu(void) {
     NbTexEffects = PlasmaMenuIndex;
+    PlasmaMenuActive = FALSE;
+}
+
+/*══════════════════════════════════════════════════════════════════════════*/
+/* Save / restore the menu plasma's colour ramp.
+ *
+ * For a caller that BORROWS an already-active plasma rather than owning it.
+ * SelectPlasmaBank rewrites TabColors in place, so a borrower that draws any
+ * fire bar leaves the lender's plasma on whatever bank it drew last. These let
+ * it put the ramp back. Owners do not need them -- they tear the plasma down.
+ *
+ * The buffer must be PLASMA_MENU_MAX_COLORS bytes; the actual ramp is the
+ * plasma's own NbColors, which is a U8 and so always fits. Both are no-ops when
+ * no plasma is registered, so a borrower need not re-check. */
+void SavePlasmaMenuColors(U8 *dst) {
+    const T_PLASMA *plasma = (const T_PLASMA *)TexEffectList[PlasmaMenuIndex].PtrStruct;
+
+    if (!plasma || !plasma->TabColors)
+        return;
+
+    memcpy(dst, plasma->TabColors, plasma->NbColors);
+}
+
+void RestorePlasmaMenuColors(const U8 *src) {
+    T_PLASMA *plasma = (T_PLASMA *)TexEffectList[PlasmaMenuIndex].PtrStruct;
+
+    if (!plasma || !plasma->TabColors)
+        return;
+
+    memcpy(plasma->TabColors, src, plasma->NbColors);
+    /* Re-bake now, for the same reason SelectPlasmaBank does: the texture is a
+       single shared bitmap and DoTextureAnimation only re-bakes periodically. */
+    Do_Plasma(plasma);
 }
 
 /*══════════════════════════════════════════════════════════════════════════*/

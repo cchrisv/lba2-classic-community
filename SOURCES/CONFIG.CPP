@@ -692,12 +692,66 @@ void Config_RequestCapture(const char *path) {
                                         + initial DrawScreenConfig settle */
 }
 
-/* Full harness entry: set up the screen background MenuConfig expects from
-   its in-game invocation chain (Main Menu → Options → Controls loads the
-   menu PCX into Screen), arm the capture, and call MenuConfig. Mirror of
-   GAMEMENU.CPP's Menu_MainCapture. */
+/* Full harness entry: set up the state MenuConfig expects from its in-game
+   invocation chain (Main Menu → Options → Controls), arm the capture, and call
+   MenuConfig. Mirror of GAMEMENU.CPP's Menu_MainCapture, including the same
+   three pre-pass calls that hook already makes -- see the long comment at
+   GAMEMENU.CPP:3390. Omitting them here produced a capture that looked like an
+   engine bug but was purely harness infidelity:
+
+       StopSpeak()      -- terminate active dialogue speech, otherwise its
+                           portrait strip bleeds through the key columns.
+       InitDial(0)      -- switch the text bank to SYS, where the menu strings
+                           live. MenuConfig reads its action labels with
+                           GetMultiText(START_ACTION_TXT + n) (line 398); with a
+                           scene's dialogue bank still loaded those indices
+                           resolve to dialogue lines, so the action column reads
+                           "By graduating from magic school..." instead of the
+                           action names. The same requirement is noted in the
+                           original French comment at line 1530.
+       InitPlasmaMenu() -- initialise the plasma texture. DrawConfigFire draws
+                           the selection highlight as a textured quad, so
+                           without it the focus bars render as empty frames.
+
+   The screen background stays the menu PCX rather than Menu_MainCapture's
+   AffScene: this screen is reached from the Main Menu, so the PCX *is* what the
+   player sees behind it.
+
+   Both bits of state are UNWOUND on the way out, because unlike the in-game
+   path this is invoked from the debug console mid-scene and returns to a
+   running game:
+
+     - The text bank is restored. InitDial() overwrites BufOrder / BufText /
+       MaxText in place (MESSAGE.CPP:1107-1119) and FindText()/GetText() read
+       those globals directly, so leaving SYS loaded makes the scene's next
+       dialogue line read the wrong strings. The in-game path unwinds this the
+       same way at PERSO.CPP:1253.
+     - ClearPlasmaMenu() deregisters the plasma from the global texture-effect
+       list (ANIMTEX.CPP:366); without it DoTextureAnimation keeps animating the
+       menu plasma during gameplay. Again mirrored from PERSO.CPP:1251.
+
+   Menu_MainCapture (GAMEMENU.CPP:2509) leaks both and should get the same
+   treatment; it is a separate pre-existing defect, not a licence for this one. */
 void Config_MainCapture(const char *path) {
     char tmpFilePathScreen[ADELINE_MAX_PATH];
+    /* Saved before InitDial(0) so the scene's bank can be put back on exit.
+       -1 means no bank was ever loaded, and there is nothing to restore. */
+    const S32 memobank = LastFileInit;
+    /* Only set the plasma up (and tear it down) if nobody else already owns it.
+       Init/Clear are not refcounted -- a nested pair registers a second plasma
+       and strands the outer caller's -- so when an outer caller has it active
+       we use theirs untouched. See ANIMTEX.CPP's PlasmaMenuActive. */
+    const S32 ownplasma = !PlasmaMenuActive;
+    U8 memoplasmacolors[PLASMA_MENU_MAX_COLORS];
+
+    StopSpeak();
+    InitDial(0);
+    if (ownplasma)
+        InitPlasmaMenu();
+    else
+        /* Borrowing: MenuConfig's DrawConfigFire calls SelectPlasmaBank, which
+           rewrites the shared ramp in place, so save it to put back on exit. */
+        SavePlasmaMenuColors(memoplasmacolors);
 
     GetResPath(tmpFilePathScreen, ADELINE_MAX_PATH, SCREEN_HQR_NAME);
     Image_LoadStretched(tmpFilePathScreen, Screen, PCR_MENU);
@@ -708,6 +762,13 @@ void Config_MainCapture(const char *path) {
     Config_RequestCapture(path);
     MenuConfig();
     Config_RequestCapture(NULL); /* disarm if MenuConfig exited some other way */
+
+    if (ownplasma)
+        ClearPlasmaMenu();
+    else
+        RestorePlasmaMenuColors(memoplasmacolors);
+    if (memobank >= 0)
+        InitDial(memobank);
 }
 
 //▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
