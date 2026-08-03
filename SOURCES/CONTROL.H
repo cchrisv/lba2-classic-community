@@ -50,6 +50,10 @@ int Control_GetLogLevel(void);
 /* Resolution override via --resolution WxH. Returns 1 if the flag was supplied (use
    Control_GetResolutionX/Y), 0 otherwise (use the compile-time RESOLUTION_X/RESOLUTION_Y
    defaults). Parsed in Control_ParseArgs; safe to call after that. */
+/* The --gpu choice: 1 on, 0 off, -1 not given (the cfg's Gpu key decides).
+ * Read before the window is created; see Res_LoadBootGpu. */
+int Control_GetGpuChoice(void);
+
 int Control_HasResolution(void);
 long Control_GetResolutionX(void);
 long Control_GetResolutionY(void);

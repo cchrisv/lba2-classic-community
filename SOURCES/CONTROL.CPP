@@ -84,6 +84,8 @@ static LogSeverity s_log_level = LOG_INFO;
    Doesn't imply harness mode — a user can pass this alone for interactive play.
    Default (when not given) is the compile-time RESOLUTION_X/RESOLUTION_Y. */
 static int s_have_resolution = 0;
+/* -1 = not given on the command line, so the cfg decides. */
+static int s_gpu_choice = -1;
 static long s_res_x = 0;
 static long s_res_y = 0;
 /* Resolution bounds (RES_MIN_W / RES_MAX_W / RES_MIN_H / RES_MAX_H, W%8==0) are
@@ -308,6 +310,18 @@ void Control_ParseArgs(int *argc, char *argv[]) {
             read += 2;
             continue;
         }
+        if (!strcmp(a, "--gpu") && has_val) {
+            const char *val = argv[read + 1];
+            if (!strcmp(val, "on") || !strcmp(val, "1")) {
+                s_gpu_choice = 1;
+            } else if (!strcmp(val, "off") || !strcmp(val, "0")) {
+                s_gpu_choice = 0;
+            } else {
+                fprintf(stderr, "[control] --gpu: expected on|off, got '%s'\n", val);
+            }
+            read += 2;
+            continue;
+        }
         if (!strcmp(a, "--resolution") && has_val) {
             /* Format: WxH (or WXH). Width must be a positive multiple of 8 (matches
                the engine's blitter / clip stride assumptions; same constraint as the
@@ -487,6 +501,10 @@ int Control_HasLogLevel(void) {
 
 int Control_GetLogLevel(void) {
     return (int)s_log_level;
+}
+
+int Control_GetGpuChoice(void) {
+    return s_gpu_choice;
 }
 
 int Control_HasResolution(void) {

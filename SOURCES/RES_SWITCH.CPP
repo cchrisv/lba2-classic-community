@@ -341,6 +341,25 @@ void Res_LoadBootDimensions(U32 *outW, U32 *outH) {
 }
 
 /*══════════════════════════════════════════════════════════════════════════*/
+bool Res_LoadBootGpu(void) {
+    /* Same transient, heap-free cfg read as Res_LoadBootDimensions. GPU mode
+       has to be known BEFORE the window is created -- SDL_WINDOW_OPENGL cannot
+       be added afterwards -- and the ordinary ReadConfigFile pass runs long
+       after that, so it is read here, once, like the fullscreen choice.
+
+       Default ON (owner decision, 2026-08-03: GPU mode is the default and
+       software is the fallback). --gpu on the command line wins over the cfg;
+       the caller applies that. */
+    if (PathConfigFile[0] != '\0' && ExistsFileOrDir(PathConfigFile)) {
+        static char tmpCfgBuf[RES_BOOT_CFG_BUFSZ];
+        if (DefFileBufferInit(PathConfigFile, tmpCfgBuf, (S32)sizeof tmpCfgBuf)) {
+            const long g = DefFileBufferReadValueDefault("Gpu", 1);
+            return g != 0;
+        }
+    }
+    return true;
+}
+
 bool Res_LoadBootFullscreen(void) {
     /* Same transient, heap-free cfg read as Res_LoadBootDimensions (see the
        rationale there). Read DisplayFullScreen so InitGraphics can create the

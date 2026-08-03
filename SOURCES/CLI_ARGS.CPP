@@ -41,6 +41,9 @@ static const T_CLI_FLAG CliFlags[] = {
     {"-h", 0, 0, 0, NULL, "", "same as --help"},
     {"--resolution", 1, 0, 1, NULL, "<WxH>", "render resolution, e.g. 1280x720. If the picture\n"
                                              "ever comes up wrong, 640x480 always works"},
+    {"--gpu", 1, 0, 1, NULL, "<on|off>", "present the picture on the graphics chip (default)\n"
+                                         "or on the processor. Off is the classic path and\n"
+                                         "the reference the GPU one is measured against"},
     {"--language", 1, 0, 1, NULL, "<name>", "language for this run (English, Francais, ...)"},
     {"--no-audio", 0, 0, 1, NULL, "", "start with sound and music off"},
     {"--game-dir", 1, 1, 1, NULL, "<dir>", "folder holding the game data, the one with the\n"

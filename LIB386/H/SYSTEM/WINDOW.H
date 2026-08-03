@@ -44,6 +44,34 @@ bool Window_GetDisplayDimensions(U32 *outW, U32 *outH);
  *  test harness. */
 bool Window_GetPrimaryDisplayDimensions(U32 *outW, U32 *outH);
 void PresentRendererFrame(const void *pixels, U32 pitch);
+
+/* --- GPU mode (research/P3-composition-contract-v6.md) ---------------------
+ * True once a GL context is up. In that state sdlRenderer and sdlTexture stay
+ * NULL and EVERY present -- gameplay commit, software fallback frame, and
+ * event repaint alike -- goes through LIB386/GL/GPU_PRESENT.CPP. §1 asks for
+ * exclusivity to be structural rather than promised; this is how. */
+bool Window_IsGlMode(void);
+
+/* Compose and present one gameplay frame on the GPU. Returns false when the
+ * frame did not reach the screen; the caller must then present it through the
+ * software path IN THE SAME PRESENT CALL, because §7 requires the software
+ * frame on the first present request after the failure rather than after a
+ * recovery attempt. */
+bool Window_GlPresentFrame(const void *log8, const U32 *paletteArgb);
+
+/* Whether the present target must be staged in our own buffer rather than
+ * obtained by locking an SDL streaming texture. True on Android (a locked
+ * pointer there can carry a stale MTE tag between frames) and in GPU mode
+ * (there is no SDL texture to lock). */
+bool Window_UsesStagingPresent(void);
+
+/* The drawable size in PIXELS, which on a high-DPI display is not the window
+ * size in points. */
+void Window_GlDrawableSize(U32 *outW, U32 *outH);
+
+/* Pace this present and swap. Called by the GPU presenter, which owns what is
+ * drawn but not when it is shown. */
+void Window_GlPaceAndSwap(S32 paced);
 bool LockRendererTexture(void **pixels, int *pitch);
 void UnlockAndPresentRendererTexture();
 void WindowToSurfaceCoords(S32 windowX, S32 windowY, S32 *surfaceX, S32 *surfaceY);

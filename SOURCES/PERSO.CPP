@@ -16,6 +16,8 @@
 #include "EXIT_SCREEN.H"
 #include "PERFTRACE.H"
 #include "GPU_OVERLAY_LUT.H"
+#include "GPU_VERIFY.H"
+#include <GL/GPU_PRESENT.H>
 #include "TOUCH_INPUT.H"
 #include <SYSTEM/DISCIMG.H>
 #include <SYSTEM/LOG.H>
@@ -3137,6 +3139,10 @@ int main(int argc, char *argv[]) {
     /* Console hooks: keyboard toggle/input interception + final-frame overlay compositing. */
     SetEventFilter(Console_FeedEvent);
     SetPrePresentCallback(Console_PrePresent);
+    /* Capture products and the acceptance gates observe frames from here, after
+       the present, so they see what the player saw and LIB386 stays free of
+       both. */
+    SetPostPresentCallback(GpuVerify_OnPresent);
 
     /* Touch virtual gamepad (Android / mobile). Init before Perftrace so
        timing callbacks nest correctly. No-op on non-Android builds. */
@@ -3151,7 +3157,14 @@ int main(int argc, char *argv[]) {
        composition for the session, not the run. */
     {
         char lutWhy[192];
-        if (!GpuOverlayLut_Init(lutWhy, sizeof(lutWhy))) {
+        if (GpuOverlayLut_Init(lutWhy, sizeof(lutWhy))) {
+            /* The same two overlays, described for the GPU. Registered here and
+               not in InitAdeline because the providers ARE the console and the
+               touch layer, and this is where both are known to exist. */
+            GpuPresent_SetOverlayProviders(Console_GetGpuPanel, TouchOverlay_GetGpuMask,
+                                           GpuOverlayLut_Table(), GPU_OVERLAY_LUT_WIDTH,
+                                           GPU_OVERLAY_LUT_ROWS);
+        } else {
             Log_Error("Overlay blend tables do not cover the draw path; GPU overlay "
                       "composition is disabled for this session.\n\t%s",
                       lutWhy);

@@ -6,6 +6,7 @@
 #include "RES_SWITCH.H" /* Res_LoadBootDimensions — CLI > cfg > default */
 
 #include "AIL/COMMON.H"
+#include "GL/GPU_PRESENT.H"
 #include "CONSOLE/CONSOLE.H" /* console buffer sink printer adapter */
 #include "CONTROL.H"
 #include "JOYSTICK.H"
@@ -273,6 +274,13 @@ void InitAdeline(S32 argc, char *argv[]) {
            front; the later ReadConfigFile -> SetWindowFullscreen pass then just
            confirms it instead of flipping a windowed window. */
         const bool reqFullscreen = Res_LoadBootFullscreen();
+        /* GPU mode has to be settled before the window is created, because
+           SDL_WINDOW_OPENGL cannot be added to an existing window. Command line
+           wins over the cfg; the cfg defaults to on. */
+        {
+            const int cliGpu = Control_GetGpuChoice();
+            GpuPresent_SetRequested(cliGpu >= 0 ? cliGpu : (Res_LoadBootGpu() ? 1 : 0));
+        }
         if (!InitGraphics(reqResX, reqResY, reqFullscreen)) {
             BootFatal("The graphics mode %ux%u could not be set.", reqResX,
                       reqResY);

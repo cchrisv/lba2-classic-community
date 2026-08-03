@@ -1334,6 +1334,22 @@ void Console_PrePresent(U32 *frameBuffer, U32 pitch, U32 width, U32 height, cons
     ConsolePanel_ApplyOps(frameBuffer, pitch, s_panelOps, s_panelW, s_panelH);
 }
 
+void Console_ComposeOnly(U32 *frameBuffer, U32 pitch, U32 width, U32 height,
+                         const U8 *palette_rgb) {
+    /* Console_PrePresent without the screenshot branch. §10 is explicit that
+       the reference renderer must be isolated from production side effects,
+       naming this exact hazard: Console_PrePresent consumes and clears a
+       pending screenshot request, so a reference pass that called it would
+       either steal the capture or write it twice. */
+    if (!s_console_open || !frameBuffer || !palette_rgb)
+        return;
+    if (!PreparePanel(width, height))
+        return;
+    if (!BuildPanelOps(palette_rgb))
+        return;
+    ConsolePanel_ApplyOps(frameBuffer, pitch, s_panelOps, s_panelW, s_panelH);
+}
+
 S32 Console_GetGpuPanel(U32 fbWidth, U32 fbHeight, const U8 *palette_rgb, T_GpuOverlayPanel *out) {
     if (out == NULL || palette_rgb == NULL || fbWidth == 0 || fbHeight == 0)
         return 0;

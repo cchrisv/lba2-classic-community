@@ -1,0 +1,560 @@
+#include "GPU_VERIFY.H"
+
+#include "CONSOLE/CONSOLE.H"
+#include "RES_SWITCH.H"
+#include "TOUCH_INPUT.H"
+
+#include <GL/GPU_PRESENT.H>
+#include <SVGA/SCREEN.H>
+#include <SVGA/VIDEO.H>
+#include <SYSTEM/GPU_PRESENT_STATE.H>
+#include <SYSTEM/LOG.H>
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+static S32 s_armed = 0;
+static U32 s_remaining = 0;
+static U32 s_stride = 1;
+static U32 s_sinceLast = 0;
+static U32 s_compared = 0;
+static U32 s_failed = 0;
+static U32 s_frameIndex = 0;
+static char s_dir[512] = "";
+static S32 s_lossEach = 0;
+static S32 s_modeWalk = 0;
+static U32 s_modeIndex = 0;
+static S32 s_lossPending = 0;
+static U32 s_lossCycles = 0;
+
+static U32 *s_gpuBase = NULL;
+static U32 *s_gpuComposite = NULL;
+static U32 *s_cpuScratch = NULL;
+static U32 s_bufW = 0;
+static U32 s_bufH = 0;
+
+/* --- §8's twelve modes, literal ------------------------------------------
+ * Fixed by the contract so the acceptance number is reproducible across
+ * machines, and repeated here rather than derived because "derived" is how a
+ * matrix quietly stops covering the corner cases it was chosen for. Kept in the
+ * same order and with the same reasons as the contract's table. */
+typedef struct {
+    U32 w;
+    U32 h;
+} T_Mode;
+
+static const T_Mode kModes[12] = {
+    {640, 480},   /* curated / 4:3 */
+    {848, 480},   /* curated / 16:9-ish */
+    {960, 540},   /* curated / 16:9 */
+    {1280, 720},  /* curated / 16:9 */
+    {1920, 1080}, /* curated / max width */
+    {320, 200},   /* minimum width, minimum height */
+    {1920, 200},  /* max width, min height (extreme aspect) */
+    {320, 1080},  /* min width, max height (extreme aspect) */
+    {1280, 800},  /* 16:10 */
+    {1920, 816},  /* ultrawide-ish (2.35:1) */
+    {1288, 724},  /* width /8 but not /16; non-standard height */
+    {1176, 664},  /* second odd/derived mode */
+};
+
+static void FreeBuffers(void) {
+    free(s_gpuBase);
+    free(s_gpuComposite);
+    free(s_cpuScratch);
+    s_gpuBase = NULL;
+    s_gpuComposite = NULL;
+    s_cpuScratch = NULL;
+    s_bufW = 0;
+    s_bufH = 0;
+}
+
+static S32 EnsureBuffers(U32 w, U32 h) {
+    if (s_gpuBase != NULL && s_bufW == w && s_bufH == h)
+        return 1;
+    FreeBuffers();
+    s_gpuBase = (U32 *)malloc((size_t)w * h * sizeof(U32));
+    s_gpuComposite = (U32 *)malloc((size_t)w * h * sizeof(U32));
+    s_cpuScratch = (U32 *)malloc((size_t)w * h * sizeof(U32));
+    if (s_gpuBase == NULL || s_gpuComposite == NULL || s_cpuScratch == NULL) {
+        FreeBuffers();
+        return 0;
+    }
+    s_bufW = w;
+    s_bufH = h;
+    return 1;
+}
+
+static void WritePpm(const char *path, const U32 *argb, U32 w, U32 h) {
+    FILE *f = fopen(path, "wb");
+    U32 y;
+    U32 x;
+    if (f == NULL)
+        return;
+    fprintf(f, "P6\n%u %u\n255\n", w, h);
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) {
+            const U32 p = argb[(size_t)y * w + x];
+            fputc((int)((p >> 16) & 0xFF), f);
+            fputc((int)((p >> 8) & 0xFF), f);
+            fputc((int)(p & 0xFF), f);
+        }
+    }
+    fclose(f);
+}
+
+/* Where and by how much two images disagree. The first differing pixel is more
+   useful than the count on its own: an off-by-one in the palette lookup shows
+   up everywhere, a wrong overlay chain shows up only under a button. */
+static U32 DiffImages(const U32 *a, const U32 *b, U32 w, U32 h, U32 *firstX, U32 *firstY,
+                      U32 *maxChannelDelta) {
+    U32 differing = 0;
+    U32 i;
+    const U32 total = w * h;
+    *firstX = 0;
+    *firstY = 0;
+    *maxChannelDelta = 0;
+    for (i = 0; i < total; i++) {
+        if ((a[i] & 0x00FFFFFFu) == (b[i] & 0x00FFFFFFu))
+            continue;
+        if (differing == 0) {
+            *firstX = i % w;
+            *firstY = i / w;
+        }
+        differing++;
+        {
+            int c;
+            for (c = 0; c < 3; c++) {
+                const int shift = c * 8;
+                const int va = (int)((a[i] >> shift) & 0xFF);
+                const int vb = (int)((b[i] >> shift) & 0xFF);
+                const U32 d = (U32)((va > vb) ? (va - vb) : (vb - va));
+                if (d > *maxChannelDelta)
+                    *maxChannelDelta = d;
+            }
+        }
+    }
+    return differing;
+}
+
+/* The CPU side of both gates: the software presenter's own arithmetic, on the
+   same frame. Deliberately the production functions -- Console_ComposeOnly and
+   TouchOverlay_Render are what the software path runs -- rather than a
+   reimplementation, because a reimplementation would be a third thing that
+   could be wrong. */
+static void CpuResolve(U32 *dst, U32 w, U32 h, const U32 *paletteLut) {
+    const U8 *logMem = (const U8 *)Log;
+    U32 y;
+    U32 x;
+    for (y = 0; y < h; y++) {
+        const U8 *srcRow = logMem + (size_t)y * w;
+        U32 *dstRow = dst + (size_t)y * w;
+        for (x = 0; x < w; x++)
+            dstRow[x] = paletteLut[srcRow[x]];
+    }
+}
+
+static void CpuOverlays(U32 *dst, U32 w, U32 h, const U32 *paletteLut) {
+    U8 paletteRgb[256 * 3];
+    int i;
+    for (i = 0; i < 256; i++) {
+        const U32 c = paletteLut[i];
+        paletteRgb[i * 3 + 0] = (U8)((c >> 16) & 0xFF);
+        paletteRgb[i * 3 + 1] = (U8)((c >> 8) & 0xFF);
+        paletteRgb[i * 3 + 2] = (U8)(c & 0xFF);
+    }
+    Console_ComposeOnly(dst, w * (U32)sizeof(U32), w, h, paletteRgb);
+    TouchOverlay_Render(dst, w * (U32)sizeof(U32), w, h, paletteRgb);
+}
+
+/* A cheap fingerprint of the live palette, printed with every verified frame.
+   §11.6 asks for Gate 1a "at >= 3 points through a FadePal sequence", and a
+   fade is exactly a palette that changes while the frame does not -- so the
+   evidence a run produces has to show which palette each comparison was made
+   against. Without it a report of ten passes could be ten passes on one
+   palette. */
+static U32 PaletteFingerprint(const U32 *lut) {
+    U32 h = 2166136261u;
+    int i;
+    for (i = 0; i < 256; i++) {
+        h ^= lut[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void Report(const char *fmt, ...) {
+    char line[512];
+    char path[600];
+    FILE *f;
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+
+    Log_Info("%s", line);
+    snprintf(path, sizeof(path), "%s/gpu-verify.txt", s_dir);
+    f = fopen(path, "a");
+    if (f != NULL) {
+        fprintf(f, "%s\n", line);
+        fclose(f);
+    }
+}
+
+S32 GpuVerify_Arm(const char *dir, U32 count, U32 stride, S32 mode) {
+    char path[600];
+    FILE *probe;
+
+    if (dir == NULL || dir[0] == '\0' || count == 0)
+        return 0;
+
+    snprintf(s_dir, sizeof(s_dir), "%s", dir);
+    snprintf(path, sizeof(path), "%s/gpu-verify.txt", s_dir);
+    probe = fopen(path, "w");
+    if (probe == NULL) {
+        s_dir[0] = '\0';
+        return 0;
+    }
+    fclose(probe);
+
+    s_armed = 1;
+    s_lossEach = (mode == 1) ? 1 : 0;
+    s_modeWalk = (mode == 2) ? 1 : 0;
+    s_modeIndex = 0;
+    s_lossPending = 0;
+    s_lossCycles = 0;
+    s_remaining = count;
+    s_stride = (stride == 0) ? 1 : stride;
+    s_sinceLast = s_stride; /* verify the very next frame */
+    s_compared = 0;
+    s_failed = 0;
+    s_frameIndex = 0;
+    if (s_modeWalk && !Res_Switch(kModes[0].w, kModes[0].h))
+        Report("gate1: could not start the mode walk at %ux%u", kModes[0].w, kModes[0].h);
+    Report("gate1: armed for %u frame(s), stride %u, loss-cycle-each %d, mode-walk %d, into %s",
+           (unsigned)count, (unsigned)s_stride, (int)s_lossEach, (int)s_modeWalk, s_dir);
+    return 1;
+}
+
+/* §9's "pre-overlay ARGB" product. On the software path Console_PrePresent
+   writes it from the incoming frame; on the GPU path that function never runs,
+   so the same image has to come from the base-resolve target instead. Silently
+   emitting a different image -- the post-overlay one, say -- is what §9 calls
+   out as not acceptable, so this uses the overlays-off capture and nothing
+   else. */
+static void ServicePendingPrePresentPpm(void) {
+    const U32 w = ModeDesiredX;
+    const U32 h = ModeDesiredY;
+    U32 *image;
+
+    if (!Console_HasPendingPpm())
+        return;
+    if (!GpuPresent_IsGpuPresenting(GpuPresent_Current()))
+        return; /* the software path already wrote it */
+    if (w == 0 || h == 0)
+        return;
+
+    image = (U32 *)malloc((size_t)w * h * sizeof(U32));
+    if (image == NULL)
+        return;
+    if (GpuPresent_CaptureBaseResolve(image, w, h))
+        Console_WritePpm(image, w * (U32)sizeof(U32), w, h);
+    free(image);
+}
+
+void GpuVerify_OnPresent(void) {
+    const U32 w = ModeDesiredX;
+    const U32 h = ModeDesiredY;
+    const U32 *paletteLut;
+    U32 baseDiff;
+    U32 compDiff;
+    U32 fx;
+    U32 fy;
+    U32 delta;
+    U32 baseFx;
+    U32 baseFy;
+    U32 baseDelta;
+
+    ServicePendingPrePresentPpm();
+
+    if (!s_armed)
+        return;
+
+    /* §11.8's cycle, taken between frames: everything the presenter owns is
+       destroyed and rebuilt, and the NEXT frame -- which re-uploads the frame,
+       the palette, the tables and the overlay descriptions from scratch -- is
+       the one Gate 1 is re-run on. Verifying the frame in which the resources
+       were destroyed would prove nothing about the recreation. */
+    if (s_lossPending) {
+        char why[256];
+        const U32 before = GpuPresent_LiveObjectCount();
+        s_lossPending = 0;
+        GpuPresent_Apply(GPU_EV_CONTEXT_LOST);
+        if (!GpuPresent_TestCycleContextLoss(ModeDesiredX, ModeDesiredY, why, sizeof(why))) {
+            GpuPresent_Apply(GPU_EV_RECOVERY_EXHAUSTED);
+            Report("gate1: context-loss cycle %u FAILED: %s", (unsigned)s_lossCycles, why);
+            s_failed++;
+            s_armed = 0;
+            return;
+        }
+        GpuPresent_Apply(GPU_EV_RECOVERED);
+        Report("gate1: context-loss cycle %u ok, gl objects %u -> %u", (unsigned)s_lossCycles,
+               (unsigned)before, (unsigned)GpuPresent_LiveObjectCount());
+        return;
+    }
+
+    s_frameIndex++;
+
+    /* Only frames the GPU actually presented are evidence about the GPU. A
+       software frame here would compare the CPU against itself and pass, which
+       is precisely the kind of vacuous green §11.10 was written to prevent. */
+    if (!GpuPresent_IsGpuPresenting(GpuPresent_Current()))
+        return;
+
+    if (++s_sinceLast < s_stride)
+        return;
+    s_sinceLast = 0;
+
+    if (w == 0 || h == 0 || Log == NULL)
+        return;
+    if (!EnsureBuffers(w, h)) {
+        Report("gate1: out of memory for %ux%u buffers; disarming", w, h);
+        s_armed = 0;
+        return;
+    }
+
+    paletteLut = Video_GetPaletteLut();
+    if (paletteLut == NULL)
+        return;
+
+    if (!GpuPresent_CaptureBaseResolve(s_gpuBase, w, h)) {
+        Report("gate1: frame %u -- base-resolve capture failed", (unsigned)s_frameIndex);
+        s_failed++;
+        goto consume;
+    }
+    if (!GpuPresent_CaptureComposite(s_gpuComposite, w, h)) {
+        Report("gate1: frame %u -- composite capture failed", (unsigned)s_frameIndex);
+        s_failed++;
+        goto consume;
+    }
+
+    /* Gate 1a. */
+    CpuResolve(s_cpuScratch, w, h, paletteLut);
+    baseDiff = DiffImages(s_gpuBase, s_cpuScratch, w, h, &baseFx, &baseFy, &baseDelta);
+
+    /* Gate 1b, on top of the same resolve -- which is also what the software
+       presenter does, so the two paths differ in exactly one thing. */
+    CpuOverlays(s_cpuScratch, w, h, paletteLut);
+    compDiff = DiffImages(s_gpuComposite, s_cpuScratch, w, h, &fx, &fy, &delta);
+
+    s_compared++;
+    if (baseDiff == 0 && compDiff == 0) {
+        Report("gate1: frame %u %ux%u palette %08X PASS (1a and 1b byte-exact)",
+               (unsigned)s_frameIndex, w, h, (unsigned)PaletteFingerprint(paletteLut));
+    } else {
+        char path[600];
+        s_failed++;
+        Report("gate1: frame %u %ux%u FAIL -- 1a %u px (first %u,%u, max delta %u), "
+               "1b %u px (first %u,%u, max delta %u)",
+               (unsigned)s_frameIndex, w, h, (unsigned)baseDiff, (unsigned)baseFx,
+               (unsigned)baseFy, (unsigned)baseDelta, (unsigned)compDiff, (unsigned)fx,
+               (unsigned)fy, (unsigned)delta);
+        snprintf(path, sizeof(path), "%s/frame%u-gpu-base.ppm", s_dir, (unsigned)s_frameIndex);
+        WritePpm(path, s_gpuBase, w, h);
+        snprintf(path, sizeof(path), "%s/frame%u-gpu-composite.ppm", s_dir,
+                 (unsigned)s_frameIndex);
+        WritePpm(path, s_gpuComposite, w, h);
+        snprintf(path, sizeof(path), "%s/frame%u-cpu-composite.ppm", s_dir,
+                 (unsigned)s_frameIndex);
+        WritePpm(path, s_cpuScratch, w, h);
+    }
+
+    if (s_lossEach) {
+        s_lossCycles++;
+        s_lossPending = 1;
+    }
+
+    /* §10's Gate 1 corpus requires the touch-active cases at every one of the
+       §8 matrix's twelve modes, because the touch geometry is computed from
+       normalised coordinates through truncating casts -- "a GPU mask generator
+       can agree at 640x480 and differ by an edge pixel at 1288x724". Walking
+       the modes between verified frames puts each comparison on a real frame at
+       that mode rather than on a synthetic one. */
+    if (s_modeWalk) {
+        s_modeIndex++;
+        if (s_modeIndex < 12) {
+            if (!Res_Switch(kModes[s_modeIndex].w, kModes[s_modeIndex].h)) {
+                Report("gate1: could not switch to mode %u (%ux%u)", (unsigned)s_modeIndex,
+                       kModes[s_modeIndex].w, kModes[s_modeIndex].h);
+                s_failed++;
+            }
+        }
+    }
+
+consume:
+    if (s_remaining > 0)
+        s_remaining--;
+    if (s_remaining == 0) {
+        char line[384];
+        s_armed = 0; /* before the summary, so it does not report itself armed */
+        GpuVerify_Describe(line, sizeof(line));
+        Report("gate1: done -- %s", line);
+        FreeBuffers();
+    }
+}
+
+/* A mode is "arrived at" only if the engine, the presenter and a real capture
+   all agree on it. Checking Res_Switch's return value alone would pass on a
+   presenter that had quietly stayed at the old size. */
+static S32 ArrivedAt(U32 w, U32 h) {
+    U32 *probe;
+    S32 ok;
+
+    if (ModeDesiredX != w || ModeDesiredY != h)
+        return 0;
+    probe = (U32 *)malloc((size_t)w * h * sizeof(U32));
+    if (probe == NULL)
+        return 0;
+    ok = GpuPresent_CaptureBaseResolve(probe, w, h);
+    free(probe);
+    return ok;
+}
+
+U32 GpuVerify_ResizeMatrix(const char *dir) {
+    const U32 startW = ModeDesiredX;
+    const U32 startH = ModeDesiredY;
+    U32 failures = 0;
+    U32 pairs = 0;
+    U32 i;
+    U32 j;
+
+    if (dir != NULL && dir[0] != '\0')
+        snprintf(s_dir, sizeof(s_dir), "%s", dir);
+
+    Report("resize: %d modes, %d ordered pairs", 12, 12 * 11);
+
+    for (i = 0; i < 12; i++) {
+        for (j = 0; j < 12; j++) {
+            if (i == j)
+                continue;
+            pairs++;
+            if (!Res_Switch(kModes[i].w, kModes[i].h) || !ArrivedAt(kModes[i].w, kModes[i].h)) {
+                Report("resize: pair %u -- could not reach %ux%u (the FROM side)", (unsigned)pairs,
+                       kModes[i].w, kModes[i].h);
+                failures++;
+                continue;
+            }
+            if (!Res_Switch(kModes[j].w, kModes[j].h) || !ArrivedAt(kModes[j].w, kModes[j].h)) {
+                Report("resize: pair %u -- %ux%u -> %ux%u FAILED", (unsigned)pairs, kModes[i].w,
+                       kModes[i].h, kModes[j].w, kModes[j].h);
+                failures++;
+            }
+        }
+    }
+
+    /* Back to where the session was, so a run that exercises the matrix
+       mid-route does not leave the player somewhere else. */
+    if (startW != 0 && startH != 0)
+        (void)Res_Switch(startW, startH);
+
+    Report("resize: %u/%u ordered pairs ok (%u failed), back at %ux%u", pairs - failures, pairs,
+           failures, ModeDesiredX, ModeDesiredY);
+    return failures;
+}
+
+S32 GpuVerify_RollbackAt(const char *dir, const char *point) {
+    const U32 oldW = ModeDesiredX;
+    const U32 oldH = ModeDesiredY;
+    /* Somewhere definitely different, so "unchanged" is unambiguous. */
+    const U32 targetW = (oldW == 640) ? 1280u : 640u;
+    const U32 targetH = (oldH == 480) ? 720u : 480u;
+    S32 switched;
+    S32 fired;
+    S32 ok = 1;
+
+    if (dir != NULL && dir[0] != '\0')
+        snprintf(s_dir, sizeof(s_dir), "%s", dir);
+
+    if (!GpuPresent_TestInjectFailure(point)) {
+        Report("rollback: unknown injection point '%s'", point);
+        return 0;
+    }
+
+    switched = Res_Switch(targetW, targetH) ? 1 : 0;
+    fired = GpuPresent_TestInjectionFired();
+    GpuPresent_TestClearInjection();
+
+    /* §8: "The test must assert the named point was REACHED AND FAILED, then
+       capture a correct frame AT THE OLD RESOLUTION -- that is what
+       distinguishes rollback from mere survival." All three, in order. */
+    if (!fired) {
+        Report("rollback %s: the injection point was never reached", point);
+        ok = 0;
+    }
+    if (switched) {
+        Report("rollback %s: the switch to %ux%u reported success despite the injected failure",
+               point, targetW, targetH);
+        ok = 0;
+    }
+    if (ModeDesiredX != oldW || ModeDesiredY != oldH) {
+        Report("rollback %s: left the engine at %ux%u, not the old %ux%u", point, ModeDesiredX,
+               ModeDesiredY, oldW, oldH);
+        ok = 0;
+    } else if (!EnsureBuffers(oldW, oldH)) {
+        Report("rollback %s: out of memory for the frame check", point);
+        ok = 0;
+    } else {
+        const U32 *paletteLut = Video_GetPaletteLut();
+        U32 fx;
+        U32 fy;
+        U32 delta;
+        U32 diff;
+        if (paletteLut == NULL || !GpuPresent_CaptureBaseResolve(s_gpuBase, oldW, oldH)) {
+            Report("rollback %s: could not capture a frame at %ux%u", point, oldW, oldH);
+            ok = 0;
+        } else {
+            CpuResolve(s_cpuScratch, oldW, oldH, paletteLut);
+            diff = DiffImages(s_gpuBase, s_cpuScratch, oldW, oldH, &fx, &fy, &delta);
+            if (diff != 0) {
+                Report("rollback %s: the frame at %ux%u is wrong -- %u px differ (first %u,%u)",
+                       point, oldW, oldH, (unsigned)diff, (unsigned)fx, (unsigned)fy);
+                ok = 0;
+            }
+        }
+    }
+
+    Report("rollback %s: %s (fired=%d switch=%d mode=%ux%u state=%s)", point, ok ? "PASS" : "FAIL",
+           (int)fired, (int)switched, ModeDesiredX, ModeDesiredY,
+           GpuPresent_StateName(GpuPresent_Current()));
+    return ok;
+}
+
+S32 GpuVerify_IsArmed(void) {
+    return s_armed;
+}
+U32 GpuVerify_Compared(void) {
+    return s_compared;
+}
+U32 GpuVerify_Failed(void) {
+    return s_failed;
+}
+
+void GpuVerify_Describe(char *out, U32 outLen) {
+    char status[320];
+    if (out == NULL || outLen == 0)
+        return;
+    GpuPresent_DescribeStatus(status, sizeof(status));
+    snprintf(out, outLen, "compared=%u failed=%u armed=%d | %s", (unsigned)s_compared,
+             (unsigned)s_failed, (int)s_armed, status);
+}
+
+#ifdef __cplusplus
+}
+#endif

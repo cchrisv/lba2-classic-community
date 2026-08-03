@@ -3,6 +3,8 @@
 #include <SVGA/DIRTYBOX.H> // For BoxStaticAdd and BoxCleanClip
 #include <SVGA/SCREEN.H>   // For ModeDesiredX, ModeDesiredY and Log buffer
 #include <SVGA/STAGING_BUFFER.H>
+#include <GL/GPU_PRESENT.H>
+#include <SYSTEM/GPU_PRESENT_STATE.H>
 #include <SYSTEM/LOG.H>
 #include <SYSTEM/LOGPRINT.H>
 #include <SYSTEM/WINDOW.H>
@@ -34,6 +36,7 @@ static PrePresentFn s_prePresent = NULL;
 static PrePresentFn s_overlayPrePresent = NULL;
 static PresentTimingFn s_presentBegin = NULL;
 static PresentTimingFn s_presentEnd = NULL;
+static PostPresentFn s_postPresent = NULL;
 static U32 paletteLUT[PAL_MAX_COLORS];
 #if defined(__ANDROID__)
 /* Persistent staging buffer for the Android present path (see
@@ -41,9 +44,14 @@ static U32 paletteLUT[PAL_MAX_COLORS];
  * DestroyVideoSurface. */
 static StagingBuffer s_androidStaging = {NULL, 0, 0};
 #endif
+/* Used on every platform in GPU mode, where there is no SDL streaming texture
+   to lock -- see Window_UsesStagingPresent. Kept separate from the Android one
+   so that path keeps its own lifetime and its own reason. */
+static StagingBuffer s_glStaging = {NULL, 0, 0};
 
 // --- Private functions -------------------------------------------------------
 static void PresentFrame();
+static void PostPresent();
 
 static void RebuildPaletteLUT() {
     if (!sdlPalette) {
@@ -75,6 +83,7 @@ void DestroyVideoSurface() {
 #if defined(__ANDROID__)
     StagingBufferFree(&s_androidStaging);
 #endif
+    StagingBufferFree(&s_glStaging);
     if (Phys) {
         free(Phys);
         Phys = NULL;
@@ -152,6 +161,7 @@ void UnlockVideoSurface() {
         if (s_presentBegin)
             s_presentBegin();
         PresentFrame();
+        PostPresent();
         if (s_presentEnd)
             s_presentEnd();
         frameDirty = false;
@@ -245,6 +255,14 @@ void SetOverlayPrePresentCallback(PrePresentFn fn) {
     s_overlayPrePresent = fn;
 }
 
+const U32 *Video_GetPaletteLut(void) {
+    return paletteLUT;
+}
+
+void SetPostPresentCallback(PostPresentFn fn) {
+    s_postPresent = fn;
+}
+
 void SetPresentTimingCallbacks(PresentTimingFn begin, PresentTimingFn end) {
     s_presentBegin = begin;
     s_presentEnd = end;
@@ -259,39 +277,44 @@ void SetPresentTimingCallbacks(PresentTimingFn begin, PresentTimingFn end) {
  * frames, reallocated only on a mode change -- no per-frame allocation) and
  * uploads with SDL_UpdateTexture. PresentFrame itself stays platform-agnostic:
  * acquire a write target + its pitch, fill it, commit. */
-#if defined(__ANDROID__)
 static bool AcquirePresentTarget(void **pixels, U32 *pitch) {
-    void *p = StagingBufferEnsure(&s_androidStaging, ModeDesiredX, ModeDesiredY);
-    if (p == NULL) {
-        return false;
+    if (Window_UsesStagingPresent()) {
+#if defined(__ANDROID__)
+        StagingBuffer *sb = &s_androidStaging;
+#else
+        StagingBuffer *sb = &s_glStaging;
+#endif
+        void *p = StagingBufferEnsure(sb, ModeDesiredX, ModeDesiredY);
+        if (p == NULL) {
+            return false;
+        }
+        *pixels = p;
+        *pitch = ModeDesiredX * sizeof(U32);
+        return true;
     }
-    *pixels = p;
-    *pitch = ModeDesiredX * sizeof(U32);
-    return true;
+
+    {
+        int texPitch;
+        if (!LockRendererTexture(pixels, &texPitch)) {
+            return false;
+        }
+        *pitch = (U32)texPitch;
+        return true;
+    }
 }
 
 static void CommitPresentTarget(void *pixels, U32 pitch) {
-    PresentRendererFrame(pixels, pitch);
-}
-#else
-static bool AcquirePresentTarget(void **pixels, U32 *pitch) {
-    int texPitch;
-    if (!LockRendererTexture(pixels, &texPitch)) {
-        return false;
+    if (Window_UsesStagingPresent()) {
+        PresentRendererFrame(pixels, pitch);
+        return;
     }
-    *pitch = (U32)texPitch;
-    return true;
-}
-
-static void CommitPresentTarget(void * /*pixels*/, U32 /*pitch*/) {
     UnlockAndPresentRendererTexture();
 }
-#endif
 
-static void PresentFrame() {
-    assert(sdlPalette != NULL);
-    assert(Log != NULL);
-
+/* The CPU resolve + CPU overlays, into an ARGB target. Unchanged from what the
+   engine has always done, and still the reference every GPU frame is measured
+   against (§10, §11.12). */
+static void PresentFrameSoftware() {
     void *stagingPixels;
     U32 stagingPitch;
     if (!AcquirePresentTarget(&stagingPixels, &stagingPitch)) {
@@ -324,6 +347,43 @@ static void PresentFrame() {
     }
 
     CommitPresentTarget(stagingPixels, stagingPitch);
+}
+
+static void PresentFrame() {
+    assert(sdlPalette != NULL);
+    assert(Log != NULL);
+
+    /* research/P3-composition-contract-v6.md §7. GPU_PRESENT_STATE decides who
+       presents; this function does not compare against state constants, so
+       adding a state later cannot silently change the answer.
+
+       INIT and RECOVERING present through software on purpose: a frame during
+       resource creation still has to reach the screen, and in GPU mode it
+       reaches it through the same GL context and the same letterbox, so
+       nothing visibly changes hands. */
+    if (GpuPresent_IsGpuPresenting(GpuPresent_Current())) {
+        if (Window_GlPresentFrame(Log, paletteLUT))
+            return;
+
+        /* The GPU could not present this frame. §7 requires the software frame
+           on the FIRST present request after the failure -- recovery retries
+           may not delay it -- so it happens here, in the same call, rather
+           than on some later frame. */
+        GpuPresent_Apply(GPU_EV_PRESENT_FAILED);
+        Log_Warn("GPU present failed; the frame is going out through software "
+                 "and the presenter is recovering.");
+    }
+
+    PresentFrameSoftware();
+}
+
+/* Runs after every present, GPU or software. The game layer hangs its capture
+   products and its gate comparisons here rather than inside PresentFrame, so
+   this library keeps knowing nothing about consoles, screenshots or acceptance
+   tests. */
+static void PostPresent() {
+    if (s_postPresent)
+        s_postPresent();
 }
 
 void HandleEventsVideo(const void *event) {

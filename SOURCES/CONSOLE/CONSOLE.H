@@ -43,6 +43,15 @@ void Console_PrintColored(int colour, const char *fmt, ...);
 /** Called from video layer pre-present callback. Overlays console onto ARGB frameBuffer if open. */
 void Console_PrePresent(U32 *frameBuffer, U32 pitch, U32 width, U32 height, const U8 *palette_rgb);
 
+/** Composite the console onto an ARGB framebuffer and nothing else -- no
+ *  screenshot handling. The CPU reference the GPU composite is compared
+ *  against (research/P3-composition-contract-v6.md §10: "the reference renderer
+ *  must be isolated from production side effects -- Console_PrePresent consumes
+ *  and clears a pending screenshot request, so the reference path must not
+ *  invoke it twice"). */
+void Console_ComposeOnly(U32 *frameBuffer, U32 pitch, U32 width, U32 height,
+                         const U8 *palette_rgb);
+
 /** Hand the GPU compositor the console panel as an op image, anchored at the
  *  framebuffer origin (research/P3-composition-contract-v6.md §2: the overlays
  *  composite on the GPU, since resolving there and reading back to run

@@ -58,6 +58,23 @@ void SetOverlayPrePresentCallback(PrePresentFn fn);
 typedef void (*PresentTimingFn)(void);
 void SetPresentTimingCallbacks(PresentTimingFn begin, PresentTimingFn end);
 
+/** Called once after every present, GPU or software.
+ *
+ *  The game layer hangs its capture products and its acceptance-gate
+ *  comparisons here rather than inside the present itself, so this library
+ *  keeps knowing nothing about consoles, screenshots or acceptance tests.
+ *  Unlike the PrePresent callbacks it receives no framebuffer: by this point
+ *  the frame is on screen, and anything that wants its pixels must ask the
+ *  presenter for a capture (which is counted -- see
+ *  research/P3-composition-contract-v6.md §10's readback policy). */
+typedef void (*PostPresentFn)(void);
+void SetPostPresentCallback(PostPresentFn fn);
+
+/** The live 256-entry ARGB palette the resolve is using. Read by the GPU
+ *  presenter, which watches it for changes rather than being told about them
+ *  (§5), and by the CPU reference the GPU output is compared against. */
+const U32 *Video_GetPaletteLut(void);
+
 // -----------------------------------------------------------------------------
 #define Palette(Pal) SetVideoPalette(Pal, 0, 256)
 #define PalOne(col, r, g, b) SetVideoPaletteCol(col, r, g, b)

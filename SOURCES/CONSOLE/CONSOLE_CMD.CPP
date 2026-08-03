@@ -1,4 +1,11 @@
 #include "CONSOLE.H"
+#include "../GPU_VERIFY.H"
+#include "../TOUCH_INPUT.H"
+
+#include <SVGA/VIDEO.H>
+
+#include <GL/GPU_PRESENT.H>
+#include <SYSTEM/GPU_PRESENT_STATE.H>
 #include "CONSOLE_STATE.H"
 #include "CONSOLE_GIVE.H"
 #include "../C_EXTERN.H"
@@ -1443,6 +1450,158 @@ static void cmd_resolution(int argc, const char *argv[]) {
 /* vsync [on|off|toggle]: cap the frame rate to the display refresh. No args
    prints the current state. Mirrors the Display-menu Vsync toggle; persists to
    lba2.cfg (VSync key) immediately, the same way the distrib verb does. */
+/* gpu: the P3 present path's status, its acceptance gates, and its two test
+   hooks (research/P3-composition-contract-v6.md §6 context loss, §8 named
+   failure injection). The hooks are compiled in unconditionally and reachable
+   only from here -- §6 requires the context-loss cycle to happen with the
+   process alive, which no external harness can arrange. */
+static void cmd_gpu(int argc, const char *argv[]) {
+    char line[512];
+
+    if (argc < 2) {
+        GpuVerify_Describe(line, sizeof(line));
+        Console_Print("gpu: %s", line);
+        Console_Print("Usage: gpu <status|off|verify <dir> [count] [stride]|");
+        Console_Print("           losscontext [n]|failat <point>|clearfail|reset>");
+        return;
+    }
+
+    if (!strcasecmp(argv[1], "status")) {
+        GpuVerify_Describe(line, sizeof(line));
+        Console_Print("gpu: %s", line);
+        return;
+    }
+
+    if (!strcasecmp(argv[1], "off")) {
+        /* One-way, deliberately. §7 makes software_fallback terminal for the
+           session: a path that has failed hard, retried mid-session, risks
+           oscillating between renderers while the player is trying to play.
+           Turning GPU mode back ON is a restart, and `Gpu=0` in lba2.cfg. */
+        GpuPresent_Apply(GPU_EV_RECOVERY_EXHAUSTED);
+        GpuPresent_Apply(GPU_EV_INIT_FAILED);
+        Console_Print("gpu: now %s for this session", GpuPresent_StateName(GpuPresent_Current()));
+        return;
+    }
+
+    if (!strcasecmp(argv[1], "verify")) {
+        U32 count = 1;
+        U32 stride = 1;
+        if (argc < 3) {
+            Console_Print("gpu verify: need an output directory");
+            return;
+        }
+        if (argc > 3)
+            count = (U32)atoi(argv[3]);
+        S32 mode = 0;
+        if (argc > 4)
+            stride = (U32)atoi(argv[4]);
+        if (argc > 5)
+            mode = atoi(argv[5]); /* 0 plain, 1 context-loss each, 2 mode walk */
+        if (count == 0)
+            count = 1;
+        if (!GpuVerify_Arm(argv[2], count, stride, mode)) {
+            Console_Print("gpu verify: cannot write to '%s'", argv[2]);
+            return;
+        }
+        Console_Print("gpu verify: armed for %u frame(s), stride %u", (unsigned)count,
+                      (unsigned)stride);
+        return;
+    }
+
+    if (!strcasecmp(argv[1], "losscontext")) {
+        int cycles = (argc > 2) ? atoi(argv[2]) : 1;
+        int i;
+        U32 before = GpuPresent_LiveObjectCount();
+        if (cycles < 1)
+            cycles = 1;
+        for (i = 0; i < cycles; i++) {
+            char why[256];
+            GpuPresent_Apply(GPU_EV_CONTEXT_LOST);
+            if (!GpuPresent_TestCycleContextLoss(ModeDesiredX, ModeDesiredY, why, sizeof(why))) {
+                GpuPresent_Apply(GPU_EV_RECOVERY_EXHAUSTED);
+                Console_Print("gpu losscontext: cycle %d FAILED: %s", i + 1, why);
+                return;
+            }
+            GpuPresent_Apply(GPU_EV_RECOVERED);
+        }
+        Console_Print("gpu losscontext: %d cycle(s) ok, gl objects %u -> %u", cycles,
+                      (unsigned)before, (unsigned)GpuPresent_LiveObjectCount());
+        return;
+    }
+
+    if (!strcasecmp(argv[1], "resizematrix")) {
+        U32 bad = GpuVerify_ResizeMatrix(argc > 2 ? argv[2] : "");
+        Console_Print("gpu resizematrix: %u ordered pair(s) failed", (unsigned)bad);
+        return;
+    }
+
+    if (!strcasecmp(argv[1], "rollback")) {
+        if (argc < 3) {
+            Console_Print("gpu rollback: need a point name");
+            return;
+        }
+        Console_Print("gpu rollback %s: %s", argv[2],
+                      GpuVerify_RollbackAt(argc > 3 ? argv[3] : "", argv[2]) ? "PASS" : "FAIL");
+        return;
+    }
+
+    if (!strcasecmp(argv[1], "failat")) {
+        if (argc < 3) {
+            Console_Print("gpu failat: need a point name (index_texture, composite_target, "
+                          "overlay_atlas, staging_buffer, transform_state)");
+            return;
+        }
+        if (!GpuPresent_TestInjectFailure(argv[2])) {
+            Console_Print("gpu failat: unknown point '%s'", argv[2]);
+            return;
+        }
+        Console_Print("gpu failat: armed at %s", argv[2]);
+        return;
+    }
+
+    if (!strcasecmp(argv[1], "clearfail")) {
+        Console_Print("gpu clearfail: injection %s",
+                      GpuPresent_TestInjectionFired() ? "had fired" : "had not fired");
+        GpuPresent_TestClearInjection();
+        return;
+    }
+
+    if (!strcasecmp(argv[1], "fired")) {
+        Console_Print("gpu fired: %d", (int)GpuPresent_TestInjectionFired());
+        return;
+    }
+
+    if (!strcasecmp(argv[1], "reset")) {
+        GpuPresent_ResetCounters();
+        Console_Print("gpu: counters reset");
+        return;
+    }
+
+    /* §11.10 requires the gates to run with console and touch ACTIVE, in the
+       ordinary production route. On a desktop run neither is on by default --
+       the console is closed and the touch overlay is Android-only -- so the
+       route needs a way to turn them on without a finger and a keyboard.
+
+       These switch the real overlays on, not test doubles: `overlays` opens the
+       same console the F12 key opens and activates the same touch layer Android
+       activates, so what the gates then measure is the shipping compositor. */
+    if (!strcasecmp(argv[1], "overlays")) {
+        const int want = (argc > 2) ? (atoi(argv[2]) != 0) : 1;
+        if (want && !Console_IsOpen())
+            Console_Toggle();
+        else if (!want && Console_IsOpen())
+            Console_Toggle();
+        TouchOverlay_SetActive(want);
+        if (want)
+            SetOverlayPrePresentCallback(TouchOverlay_Render);
+        Console_Print("gpu overlays: console %s, touch %s", Console_IsOpen() ? "open" : "closed",
+                      TouchOverlay_IsActive() ? "active" : "inactive");
+        return;
+    }
+
+    Console_Print("gpu: unknown subcommand '%s'", argv[1]);
+}
+
 static void cmd_vsync(int argc, const char *argv[]) {
     if (argc < 2) {
         Console_Print("Vsync: %s", DisplayVSync ? "ON" : "OFF");
@@ -1995,6 +2154,23 @@ void Console_RegisterAll(void) {
                               "No args lists recommended modes; <n> picks by index; WxH is arbitrary "
                               "(W%8==0, range 320x200..1920x1024); native snaps to the current display; "
                               "--all expands the list with advanced modes. See docs/RUNTIME_RESOLUTION.md.");
+
+    Console_RegisterCommandEx("gpu", cmd_gpu,
+                              "GPU present path: status, acceptance gates, test hooks",
+                              "gpu [status | off | verify <dir> [count] [stride] [0|1 loss-each|2 mode-walk] | "
+                              "resizematrix [dir] | "
+                              "rollback <point> [dir] | "
+                              "losscontext [n] | failat <point> | fired | clearfail | reset | overlays [0|1]]",
+                              "`verify` runs the contract's Gate 1a and Gate 1b on real "
+                              "presented frames, comparing the GPU's base resolve and full "
+                              "composite against the CPU's byte for byte, and writes a report "
+                              "plus the disagreeing images. `off` drops to software for the rest "
+                              "of the session (one-way). `losscontext` destroys and recreates "
+                              "every GL resource with the process alive. `failat` arms a one-shot "
+                              "failure at a named allocation point so a rollback can be observed "
+                              "rather than assumed. `overlays 1` opens the console and activates the touch "
+                              "layer so the gates run with both composited, which is what the "
+                              "contract's production-use proof requires.");
 
     Console_RegisterCommandEx("vsync", cmd_vsync,
                               "Toggle vertical sync (no args = show state)",
