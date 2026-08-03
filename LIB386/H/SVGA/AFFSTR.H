@@ -9,6 +9,11 @@ extern "C" {
 
 // -----------------------------------------------------------------------------
 extern U32 SizeChar;
+/* Integer glyph scale for AffString/GraphPrintf. 1 (default) is the original
+   8x8 blit, byte-for-byte. Values > 1 draw each glyph pixel as an NxN block,
+   which is why the UI scale must be integer (DESIGN.md §4). Scaled output is
+   clipped to the framebuffer; the unscaled path never needed clipping. */
+extern U32 TextScale;
 extern U8 TextInk;
 extern U8 TextPaper;
 

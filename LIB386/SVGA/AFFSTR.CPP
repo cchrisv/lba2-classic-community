@@ -5,6 +5,8 @@
 #include <SYSTEM/DEBUG_TRACES.H>
 
 U32 SizeChar = 8;
+/* Integer glyph scale for AffString; 1 = original 8x8 blit. See DESIGN.md §4. */
+U32 TextScale = 1;
 U8 TextInk = 15;
 U8 TextPaper = -1;
 
@@ -270,36 +272,58 @@ void AffString(S32 x, S32 y, char *str) {
     LIB386_TRACE_CPP("AffString", "1", "x=%d y=%d str=%p", x, y, (void *)str);
     U8 character;
     U8 line;
-    S32 mask;
-    PTR_U8 ptr;
-    PTR_U8 font;
-    PTR_U8 ScreenPtr = (PTR_U8)Log + TabOffLine[y] + x + SizeChar;
 
     if (!str)
         return;
 
+    /* Integer glyph scale (DESIGN.md §4). TextScale == 1 reproduces the original
+       blit exactly -- same writes, same order -- so every existing caller and the
+       AT-4 pixel-exactness gate are unaffected.
+
+       Scaling REQUIRES clipping. The unscaled blit wrote straight into Log with
+       no bounds check, relying on callers to stay inside the framebuffer; at
+       scale N a string that just fit now covers N times the area and would run
+       off the end of Log, corrupting memory rather than merely looking wrong.
+       So each destination pixel is bounds-checked against the framebuffer. */
+    const S32 scale = (TextScale < 1) ? 1 : (S32)TextScale;
+    const S32 glyphW = (S32)SizeChar * scale;
+    const S32 fbW = (S32)ModeDesiredX;
+    const S32 fbH = (S32)ModeDesiredY;
+    S32 penX = x;
+
     while ((character = *str++) != 0) {
-        ptr = ScreenPtr;
-        font = &Font8x8[character * SizeChar];
-        ptr = ScreenPtr - SizeChar;
+        PTR_U8 font = &Font8x8[character * SizeChar];
 
-        for (U32 pos = SizeChar; pos > 0; --pos) {
+        for (U32 row = 0; row < SizeChar; ++row) {
             line = *font++;
-            mask = 0x80;
-            while (mask > 0) {
-                if (line & mask) {
-                    *ptr = TextInk;
-                } else if (TextPaper != 0xFF) {
-                    *ptr = TextPaper;
-                }
-                ptr++;
-                mask >>= 1;
-            }
 
-            ptr += ModeDesiredX - SizeChar;
+            for (S32 ry = 0; ry < scale; ++ry) {
+                const S32 dy = y + (S32)row * scale + ry;
+                if (dy < 0 || dy >= fbH)
+                    continue;
+
+                PTR_U8 rowPtr = (PTR_U8)Log + TabOffLine[dy];
+                S32 mask = 0x80;
+
+                for (U32 col = 0; col < SizeChar; ++col) {
+                    const bool set = (line & mask) != 0;
+                    mask >>= 1;
+                    if (!set && TextPaper == 0xFF)
+                        continue; /* transparent paper: leave the scene pixel */
+
+                    const U8 ink = set ? TextInk : TextPaper;
+                    const S32 dx0 = penX + (S32)col * scale;
+                    for (S32 rx = 0; rx < scale; ++rx) {
+                        const S32 dx = dx0 + rx;
+                        if (dx < 0 || dx >= fbW)
+                            continue;
+                        rowPtr[dx] = ink;
+                    }
+                }
+            }
         }
 
-        ScreenPtr += SizeChar;
+        penX += glyphW;
     }
 }
 
