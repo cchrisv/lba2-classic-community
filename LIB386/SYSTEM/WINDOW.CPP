@@ -342,8 +342,12 @@ static bool CreateGlContext(void) {
         return false;
     }
     /* The player's choice, not a hardcoded 1: a context recreated by recovery
-       would otherwise silently turn vsync back on. */
-    SDL_GL_SetSwapInterval(s_vsyncRequested ? 1 : 0);
+       would otherwise silently turn vsync back on. A refusal matters for
+       pacing, and silently running at the wrong swap interval would also make
+       any performance comparison against the software path meaningless. */
+    if (!SDL_GL_SetSwapInterval(s_vsyncRequested ? 1 : 0))
+        Log_Warn("The GL context would not take swap interval %d.\n\tSDL message: %s",
+                 s_vsyncRequested, SDL_GetError());
     return true;
 }
 
@@ -411,23 +415,45 @@ bool Window_GlRecreateContext(void) {
 }
 
 void Window_FallBackToSoftwarePresenter(void) {
-    /* One way, and terminal for the session (§7). The two presenters are
-       mutually exclusive -- an SDL renderer creates its own GL context on the
-       same window -- so the GL one goes before the other arrives.
+    /* One way, and terminal for the session (§7).
+     *
+     * ORDER MATTERS, and it took a review to get it right. Destroying the GL
+     * context first and then hoping for a renderer leaves the window with NO
+     * presenter if the renderer does not come -- which §7 does not allow ("no
+     * state crashes or presents nothing"). So the replacement is proved first:
+     *
+     *   1. drop the GL resources while our context is still current, because
+     *      deleting them afterwards, under someone else's context, is not
+     *      defined;
+     *   2. create the SDL renderer, which makes its own GL context current --
+     *      ours survives, merely not current;
+     *   3. only then destroy ours.
+     *
+     * If step 2 fails, step 3 does not happen: the session keeps a GL context
+     * and recovery can rebuild its resources. The worst case is a slower path,
+     * not a dead window. */
+    if (sdlRenderer != NULL && sdlTexture != NULL) {
+        /* Already handed over. */
+        if (sdlGLContext != NULL) {
+            SDL_GL_DestroyContext(sdlGLContext);
+            sdlGLContext = NULL;
+        }
+        return;
+    }
 
-       This is the last resort, not a guarantee: if SDL cannot give us a
-       renderer either, nothing in this process can put pixels on the window and
-       the failure is logged rather than papered over. What it does remove is
-       the case that actually happened -- GL gone, and the code path that was
-       supposed to cope asserting on a renderer nobody had created. */
-    if (sdlGLContext != NULL) {
+    if (sdlGLContext != NULL)
         GpuPresent_DestroyResources();
-        SDL_GL_MakeCurrent(sdlWindow, NULL);
+
+    if (!CreateSdlPresenter()) {
+        Log_Error("The software presenter could not be created; keeping the GL context so "
+                  "recovery can try again.");
+        return;
+    }
+
+    if (sdlGLContext != NULL) {
         SDL_GL_DestroyContext(sdlGLContext);
         sdlGLContext = NULL;
     }
-    if (!CreateSdlPresenter())
-        Log_Error("Neither presenter is available; the window cannot be updated.");
 }
 
 static void DestroyGlContext(void) {
@@ -451,12 +477,15 @@ static void PresentCurrentTexture(bool paced) {
     assert(sdlTexture != NULL);
 
     SDL_SetRenderDrawColor(sdlRenderer, 0, 0, 0, 255);
-    SDL_RenderClear(sdlRenderer);
-    SDL_RenderTexture(sdlRenderer, sdlTexture, NULL, NULL);
+    if (!SDL_RenderClear(sdlRenderer) || !SDL_RenderTexture(sdlRenderer, sdlTexture, NULL, NULL))
+        Log_Warn("The software presenter could not draw this frame.\n\tSDL message: %s",
+                 SDL_GetError());
 
     PacePresentIfNeeded(paced);
 
-    SDL_RenderPresent(sdlRenderer);
+    if (!SDL_RenderPresent(sdlRenderer))
+        Log_Warn("The software presenter could not present this frame.\n\tSDL message: %s",
+                 SDL_GetError());
 }
 
 #ifdef LBA2_FRAME_LIMIT_TEST
@@ -728,6 +757,21 @@ bool Window_GetPrimaryDisplayDimensions(U32 *outW, U32 *outH) {
     return true;
 }
 
+/* Put the window back to the size the presenter is still working at, and say so
+   if it did not go: the engine composing at one size into a window of another
+   is the kind of mismatch that looks like a rendering bug for a long time. */
+static void RestoreWindowSize(void) {
+    int gotW = 0;
+    int gotH = 0;
+    if (sdlWindow == NULL)
+        return;
+    SDL_SetWindowSize(sdlWindow, (int)windowSurfaceResX, (int)windowSurfaceResY);
+    SDL_GetWindowSize(sdlWindow, &gotW, &gotH);
+    if (gotW != (int)windowSurfaceResX || gotH != (int)windowSurfaceResY)
+        Log_Warn("The window would not return to %ux%u; it is %dx%d.", windowSurfaceResX,
+                 windowSurfaceResY, gotW, gotH);
+}
+
 bool ResizeWindowSurface(U32 newW, U32 newH) {
     /* No-op if the surface was never created.  Caller should fall through to
        CreateWindowSurface in that case (boot path), not Resize. */
@@ -752,7 +796,7 @@ bool ResizeWindowSurface(U32 newW, U32 newH) {
         if (r == 0) {
             Log_Warn("GPU resize to %ux%u failed; staying at %ux%u.\n\t%s", newW, newH,
                      windowSurfaceResX, windowSurfaceResY, why);
-            SDL_SetWindowSize(sdlWindow, (int)windowSurfaceResX, (int)windowSurfaceResY);
+            RestoreWindowSize();
             GpuPresent_Apply(GPU_EV_RESIZE_FAILED_ROLLED_BACK);
         } else {
             Log_Error("GPU resize to %ux%u failed AND could not roll back.\n\t%s", newW, newH,
@@ -762,7 +806,7 @@ bool ResizeWindowSurface(U32 newW, U32 newH) {
                into a window that is the new size, and recovery -- which uses
                the presenter's own dimensions -- rebuilds against a third
                number. */
-            SDL_SetWindowSize(sdlWindow, (int)windowSurfaceResX, (int)windowSurfaceResY);
+            RestoreWindowSize();
             GpuPresent_Apply(GPU_EV_RESIZE_FAILED_DIRTY);
         }
         return false;

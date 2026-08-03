@@ -1400,6 +1400,8 @@ S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
     GLuint progA;
     GLuint progB;
     U32 baseline;
+    S32 hadPanel;
+    U8 panelPalette[256 * 3];
     U32 i;
     U32 survivors = 0;
 
@@ -1420,14 +1422,23 @@ S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
     vbo = s_vbo;
     progA = s_progComposite;
     progB = s_progBlit;
-    /* The panel texture is created lazily on the first frame that has a panel,
-       so a baseline taken with the console open counts one more object than one
-       taken without. Dropping it here makes both sides of the comparison the
-       same shape, so the assertion below can be exact rather than "give or take
-       one" -- §11.8 says the counter returns to its baseline. */
-    DropTexture(&s_texPanel);
-    s_panelW = 0;
-    s_panelH = 0;
+    /* The panel texture is created lazily, on the first frame that has a panel,
+       so the count depends on whether the console is open. Rather than delete
+       it to make the two sides match -- which would change the system under
+       test and leave a real allocation outside the check -- it is recreated
+       eagerly after the cycle, below. */
+    hadPanel = (s_texPanel != 0 && s_paletteValid) ? 1 : 0;
+    if (hadPanel) {
+        /* Snapshot the palette NOW: InitResources clears the shadow, and the
+           panel's own colours come from it. */
+        int p;
+        for (p = 0; p < 256; p++) {
+            const U32 c = s_paletteShadow[p];
+            panelPalette[p * 3 + 0] = (U8)((c >> 16) & 0xFF);
+            panelPalette[p * 3 + 1] = (U8)((c >> 8) & 0xFF);
+            panelPalette[p * 3 + 2] = (U8)(c & 0xFF);
+        }
+    }
     baseline = s_liveObjects;
 
     /* The CONTEXT goes, not just its contents. That is what a real loss does,
@@ -1469,6 +1480,17 @@ S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
 
     if (!GpuPresent_InitResources(fbW, fbH, why, whyLen))
         return 0;
+
+    /* Put the lazy panel back before counting, so the comparison is between two
+       identical resource shapes and covers the panel's allocation as well. */
+    if (hadPanel) {
+        float psx = 1.0f;
+        float psy = 1.0f;
+        if (PreparePanel(panelPalette, &psx, &psy) < 0) {
+            Say(why, whyLen, "the overlay panel could not be recreated after the cycle");
+            return 0;
+        }
+    }
 
     /* §11.8: "allocation counter returns to baseline". Asserted here rather
        than left for a human to read off two numbers in a log. The panel texture

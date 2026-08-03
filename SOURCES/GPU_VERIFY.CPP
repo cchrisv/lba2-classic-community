@@ -225,10 +225,24 @@ S32 GpuVerify_Arm(const char *dir, U32 count, U32 stride, S32 mode) {
 
     if (dir == NULL || dir[0] == '\0' || count == 0)
         return 0;
+    /* §11.8 asks for ">= 10 cycles [...] Gate 1 re-run after each". One cycle
+       runs after each verified frame, so ten cycles need eleven verified
+       frames: the one before the first cycle and one after each. Refusing a
+       smaller request here means the number cannot be quietly lowered by
+       whoever invokes it. */
+    if (mode == 1 && count < 11) {
+        Log_Warn("gpu verify: the context-loss mode needs at least 11 frames to run the ten "
+                 "cycles the contract asks for; %u requested.",
+                 (unsigned)count);
+        return 0;
+    }
 
     snprintf(s_dir, sizeof(s_dir), "%s", dir);
     snprintf(path, sizeof(path), "%s/gpu-verify.txt", s_dir);
-    probe = fopen(path, "w");
+    /* Append, not truncate. Arming happens more than once in a route -- the
+       rollback check arms a follow-up verification of its own -- and truncating
+       would delete the findings that led to it. */
+    probe = fopen(path, "a");
     if (probe == NULL) {
         s_dir[0] = '\0';
         return 0;
@@ -287,6 +301,11 @@ S32 GpuVerify_Arm(const char *dir, U32 count, U32 stride, S32 mode) {
  * composite and the glass, plus -- via the bar samples -- a picture drawn
  * outside its rectangle.
  *
+ * Samples whose screen pixel centre lands within half a pixel of the quad's
+ * edge are SKIPPED, not tolerated: whether the rasteriser covered them is
+ * decided by its edge rule, which this check cannot know. Every sample that is
+ * not skipped must match exactly.
+ *
  * Returns 1 if the window matched, 0 if it did not. There is no third answer:
  * a capture that could not be taken is a failure, not an abstention. */
 static S32 CheckWindowMatchesComposite(U32 w, U32 h) {
@@ -322,16 +341,26 @@ static S32 CheckWindowMatchesComposite(U32 w, U32 h) {
             const float py = rect.y + (rect.h - 1.0f) * ((float)iy / 23.0f);
             const S32 sxWin = (S32)px;
             const S32 syWin = (S32)py;
+            const float cx = (float)sxWin + 0.5f;
+            const float cy = (float)syWin + 0.5f;
             S32 tx;
             S32 ty;
 
             if (sxWin < 0 || syWin < 0 || (U32)sxWin >= shotW || (U32)syWin >= shotH)
                 continue;
 
+            /* Skip pixels whose centre sits within half a pixel of the quad's
+               edge. Whether the rasteriser covered those is decided by its
+               edge rule, not by anything this check can know, and guessing is
+               what a tolerance would be hiding. Everything else is exact. */
+            if (cx < rect.x + 0.5f || cx > rect.x + rect.w - 0.5f || cy < rect.y + 0.5f ||
+                cy > rect.y + rect.h - 0.5f)
+                continue;
+
             /* The texel NEAREST sampling reads for this screen pixel's centre:
                the same floor(u * size) the GPU performed. */
-            tx = (S32)((((float)sxWin + 0.5f) - rect.x) * (float)w / rect.w);
-            ty = (S32)((((float)syWin + 0.5f) - rect.y) * (float)h / rect.h);
+            tx = (S32)((cx - rect.x) * (float)w / rect.w);
+            ty = (S32)((cy - rect.y) * (float)h / rect.h);
             if (tx < 0)
                 tx = 0;
             else if ((U32)tx >= w)
@@ -354,13 +383,13 @@ static S32 CheckWindowMatchesComposite(U32 w, U32 h) {
     if (rect.x >= 2.0f) {
         const size_t mid = (size_t)(shotH / 2) * shotW;
         if ((shot[mid] & 0x00FFFFFFu) != 0u || (shot[mid + (size_t)shotW - 1] & 0x00FFFFFFu) != 0u)
-            wrong += sampled + 1u;
+            wrong++;
     }
     if (rect.y >= 2.0f) {
         const size_t col = (size_t)(shotW / 2);
         if ((shot[col] & 0x00FFFFFFu) != 0u ||
             (shot[(size_t)(shotH - 1) * shotW + col] & 0x00FFFFFFu) != 0u)
-            wrong += sampled + 1u;
+            wrong++;
     }
 
     free(shot);
@@ -370,10 +399,10 @@ static S32 CheckWindowMatchesComposite(U32 w, U32 h) {
                (unsigned)s_frameIndex);
         return 0;
     }
-    /* A rate, not every sample: the picture's own edge texels can straddle a
-       screen pixel where the scale is fractional, which moves a handful. An
-       orientation error moves nearly all of them and a scale error most. */
-    if (wrong * 100u > sampled * 5u) {
+    /* Every remaining sample, exactly. The undecidable ones were skipped
+       above rather than absorbed by a tolerance, so a single disagreement here
+       is a real one. */
+    if (wrong != 0) {
         Report("gate1: frame %u SCREEN FAIL -- %u of %u sampled screen pixels do not match the "
                "composite (rect %.1f,%.1f %.1fx%.1f in %ux%u)",
                (unsigned)s_frameIndex, (unsigned)wrong, (unsigned)sampled, rect.x, rect.y, rect.w,
@@ -777,6 +806,19 @@ S32 GpuVerify_RollbackAt(const char *dir, const char *point) {
     Report("rollback %s: %s (fired=%d switch=%d mode=%ux%u state=%s)", point, ok ? "PASS" : "FAIL",
            (int)fired, (int)switched, ModeDesiredX, ModeDesiredY,
            GpuPresent_StateName(GpuPresent_Current()));
+
+    /* The capture above is a frame rendered by the production shader from the
+       production state, which is what §8 asks to be captured after a rollback.
+       Arming a normal verification as well means the next frame the game
+       actually PRESENTS at the old resolution goes through both gates and the
+       on-screen check too -- so the rollback is followed by evidence about the
+       window, not only about the target. */
+    if (ok) {
+        /* Accumulate, so five rollbacks in one batch leave five frames to be
+           checked rather than one: arming resets the count. */
+        const U32 pending = s_armed ? s_remaining : 0;
+        (void)GpuVerify_Arm(s_dir, pending + 1, 1, 0);
+    }
     return ok;
 }
 
