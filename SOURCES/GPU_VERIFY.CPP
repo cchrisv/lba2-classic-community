@@ -28,6 +28,13 @@ static U32 s_failed = 0;
 static U32 s_frameIndex = 0;
 static U32 s_prevCpuResolves = 0;
 static U32 s_prevCpuCallbacks = 0;
+static U32 s_prevGpuFrames = 0;
+static U32 s_prevPanelComposites = 0;
+static U32 s_prevMaskComposites = 0;
+/* Whether the route was set up with the overlays on. When it was, a measured
+   frame that composited neither of them is a frame the GPU did not do the work
+   for, however well its pixels compare. */
+static S32 s_expectOverlays = 0;
 static char s_dir[512] = "";
 static S32 s_lossEach = 0;
 static S32 s_modeWalk = 0;
@@ -239,6 +246,10 @@ S32 GpuVerify_Arm(const char *dir, U32 count, U32 stride, S32 mode) {
     s_failed = 0;
     s_frameIndex = 0;
     Video_GetSoftwarePresentCounters(&s_prevCpuResolves, &s_prevCpuCallbacks);
+    s_prevGpuFrames = GpuPresent_GpuFrameCount();
+    s_prevPanelComposites = GpuPresent_GpuPanelCompositeCount();
+    s_prevMaskComposites = GpuPresent_GpuMaskCompositeCount();
+    s_expectOverlays = (Console_IsOpen() || TouchOverlay_IsActive()) ? 1 : 0;
     /* So the FIRST verified frame has a window shot too. Without this the
        earliest comparison would silently skip the on-screen check, which is
        exactly the check that catches an orientation error. */
@@ -258,16 +269,24 @@ S32 GpuVerify_Arm(const char *dir, U32 count, U32 stride, S32 mode) {
  * through the same letterbox rect the input transform uses, and requires the
  * pixel there to be the one the composite holds.
  *
- * That is only exact where the picture is magnified by a whole number and the
- * sample lands inside a texel's on-screen cell, so the check is applied to
- * points away from cell boundaries and reports a mismatch RATE rather than
- * demanding every sample agree. An orientation error flips every sample; a
- * letterbox error moves every sample; either buries this threshold. A
- * half-pixel sampling difference does not.
+ * WHAT IT PROVES AND WHAT IT DOES NOT. The expected on-screen position comes
+ * from the same PresentRect_Letterbox the blit used, so a wrong rectangle
+ * computed by that function would move both together and pass -- placement is
+ * proved instead by tests/present_rect, which pins that function to SDL's own
+ * geometry bit for bit across the §8 matrix. What this adds is everything
+ * BETWEEN the composite and the glass: orientation, the scale, the sampling,
+ * and (via the bar samples below) a picture drawn larger than its rectangle.
+ *
+ * The comparison is exact only where the picture is magnified, so a shrunk
+ * presentation is reported as UNMEASURED rather than passed, and the threshold
+ * is a mismatch rate rather than every sample: an orientation error flips every
+ * sample and a scale error moves nearly all of them, while a half-pixel
+ * sampling difference moves a handful.
  *
  * It exists because the first version of the composite pass presented the
  * picture upside down and every byte-exact comparison of the target passed --
  * DESIGN.md §10's rule, learned again. */
+/* 1 = the window matched, 0 = it did not, -1 = there was nothing to check. */
 static S32 CheckWindowMatchesComposite(U32 w, U32 h) {
     U32 *shot = NULL;
     U32 shotW = 0;
@@ -278,14 +297,21 @@ static S32 CheckWindowMatchesComposite(U32 w, U32 h) {
     U32 iy;
     U32 ix;
 
+    /* Ownership of the buffer transfers here, so every path below frees it. */
     if (!GpuPresent_TakeWindowCapture(&shot, &shotW, &shotH))
-        return 1; /* no capture was armed for this frame */
-    if (shot == NULL || shotW == 0 || shotH == 0)
-        return 1;
-    if (!GpuPresent_GetPresentRect(shotW, shotH, &rect))
-        return 1;
-    if (rect.w < (float)w || rect.h < (float)h)
-        return 1; /* the picture is shrunk; sampling cannot be exact */
+        return -1; /* the read failed, or nothing was armed */
+    if (shot == NULL || shotW == 0 || shotH == 0) {
+        free(shot);
+        return -1;
+    }
+    if (!GpuPresent_GetPresentRect(shotW, shotH, &rect) || rect.w < (float)w ||
+        rect.h < (float)h) {
+        /* Shrunk: one window pixel covers more than one framebuffer pixel and
+           an exact sample is not defined. Reported as unmeasured rather than
+           quietly passed. */
+        free(shot);
+        return -1;
+    }
 
     /* A grid, deliberately including the corners, because an inverted image
        agrees with itself along the middle row. */
@@ -309,8 +335,25 @@ static S32 CheckWindowMatchesComposite(U32 w, U32 h) {
         }
     }
 
+    /* The letterbox bars must be the clear colour, which is one thing about
+       placement this check CAN establish independently of the rect: a picture
+       drawn too large spills into them. */
+    if (rect.x >= 2.0f) {
+        const size_t mid = (size_t)(shotH / 2) * shotW;
+        if ((shot[mid] & 0x00FFFFFFu) != 0u || (shot[mid + (size_t)shotW - 1] & 0x00FFFFFFu) != 0u)
+            wrong += sampled; /* force a failure; the bars are not clear */
+    }
+    if (rect.y >= 2.0f) {
+        const size_t col = (size_t)(shotW / 2);
+        if ((shot[col] & 0x00FFFFFFu) != 0u ||
+            (shot[(size_t)(shotH - 1) * shotW + col] & 0x00FFFFFFu) != 0u)
+            wrong += sampled;
+    }
+
+    free(shot);
+
     if (sampled == 0)
-        return 1;
+        return -1;
     if (wrong * 100u > sampled * 5u) {
         Report("gate1: frame %u SCREEN FAIL -- %u of %u sampled points on the window do not "
                "match the composite (rect %.1f,%.1f %.1fx%.1f in %ux%u)",
@@ -361,8 +404,9 @@ void GpuVerify_OnPresent(void) {
     U32 baseDelta;
     S32 traceOk = 1;
     S32 screenOk = 1;
-
-    ServicePendingPrePresentPpm();
+    const U32 gpuFramesBefore = s_prevGpuFrames;
+    const U32 panelBefore = s_prevPanelComposites;
+    const U32 maskBefore = s_prevMaskComposites;
 
     /* The once-per-session notice the owner chose (2026-08-03). The latch is in
        GPU_PRESENT_STATE, which raises it on the crossing into fallback and only
@@ -412,15 +456,21 @@ void GpuVerify_OnPresent(void) {
     /* Only frames the GPU actually presented are evidence about the GPU. A
        software frame here would compare the CPU against itself and pass, which
        is precisely the kind of vacuous green §11.10 was written to prevent. */
-    if (!GpuPresent_IsGpuPresenting(GpuPresent_Current()))
+    if (!GpuPresent_IsGpuPresenting(GpuPresent_Current())) {
+        ServicePendingPrePresentPpm();
         return;
+    }
 
-    if (++s_sinceLast < s_stride)
+    if (++s_sinceLast < s_stride) {
+        ServicePendingPrePresentPpm();
         return;
+    }
     s_sinceLast = 0;
 
-    if (w == 0 || h == 0 || Log == NULL)
+    if (w == 0 || h == 0 || Log == NULL) {
+        ServicePendingPrePresentPpm();
         return;
+    }
     if (!EnsureBuffers(w, h)) {
         Report("gate1: out of memory for %ux%u buffers; disarming", w, h);
         s_armed = 0;
@@ -473,6 +523,32 @@ void GpuVerify_OnPresent(void) {
         s_prevCpuCallbacks = callbacks;
     }
 
+    /* And the other half of §11.10's trace: "GPU resolve and GPU overlay
+       composition executed". Checking only that the CPU did NOT run leaves room
+       for a frame in which neither did and the target still held something that
+       compared equal. */
+    {
+        const U32 gpuFrames = GpuPresent_GpuFrameCount();
+        const U32 panels = GpuPresent_GpuPanelCompositeCount();
+        const U32 masks = GpuPresent_GpuMaskCompositeCount();
+        if (gpuFrames <= gpuFramesBefore) {
+            Report("gate1: frame %u TRACE FAIL -- no GPU frame was composited since the last "
+                   "measured frame",
+                   (unsigned)s_frameIndex);
+            traceOk = 0;
+        }
+        if (s_expectOverlays && (panels <= panelBefore || masks <= maskBefore)) {
+            Report("gate1: frame %u TRACE FAIL -- the overlays were active but the GPU "
+                   "composited panel=%u mask=%u since the last measured frame",
+                   (unsigned)s_frameIndex, (unsigned)(panels - panelBefore),
+                   (unsigned)(masks - maskBefore));
+            traceOk = 0;
+        }
+        s_prevGpuFrames = gpuFrames;
+        s_prevPanelComposites = panels;
+        s_prevMaskComposites = masks;
+    }
+
     /* And what the WINDOW shows. The composite target is not the screen: the
        letterbox, the scale and the orientation all sit between them, and the
        first version of this presenter drew the picture upside down while every
@@ -480,17 +556,22 @@ void GpuVerify_OnPresent(void) {
     screenOk = CheckWindowMatchesComposite(w, h);
 
     s_compared++;
-    if (baseDiff == 0 && compDiff == 0 && traceOk && screenOk) {
-        Report("gate1: frame %u %ux%u palette %08X PASS (1a and 1b byte-exact)",
-               (unsigned)s_frameIndex, w, h, (unsigned)PaletteFingerprint(paletteLut));
+    /* screenOk is tri-state: 1 checked, 0 wrong, -1 nothing to check. Only 0
+       is a failure -- a shrunk presentation cannot be sampled exactly and is
+       reported as unmeasured rather than either passed or failed. */
+    if (baseDiff == 0 && compDiff == 0 && traceOk && screenOk != 0) {
+        Report("gate1: frame %u %ux%u palette %08X PASS (1a and 1b byte-exact, screen %s)",
+               (unsigned)s_frameIndex, w, h, (unsigned)PaletteFingerprint(paletteLut),
+               (screenOk > 0) ? "checked" : "unmeasured");
     } else {
         char path[600];
         s_failed++;
         Report("gate1: frame %u %ux%u FAIL -- 1a %u px (first %u,%u, max delta %u), "
-               "1b %u px (first %u,%u, max delta %u)",
+               "1b %u px (first %u,%u, max delta %u), trace %s, screen %s",
                (unsigned)s_frameIndex, w, h, (unsigned)baseDiff, (unsigned)baseFx,
                (unsigned)baseFy, (unsigned)baseDelta, (unsigned)compDiff, (unsigned)fx,
-               (unsigned)fy, (unsigned)delta);
+               (unsigned)fy, (unsigned)delta, traceOk ? "ok" : "FAILED",
+               (screenOk > 0) ? "checked" : ((screenOk == 0) ? "FAILED" : "unmeasured"));
         snprintf(path, sizeof(path), "%s/frame%u-gpu-base.ppm", s_dir, (unsigned)s_frameIndex);
         WritePpm(path, s_gpuBase, w, h);
         snprintf(path, sizeof(path), "%s/frame%u-gpu-composite.ppm", s_dir,
@@ -535,6 +616,11 @@ void GpuVerify_OnPresent(void) {
             }
         }
     }
+
+    /* AFTER the gate captures, deliberately. Servicing it first would re-render
+       the target -- it takes a base-resolve capture -- and Gate 1b's whole
+       claim is that it reads the pixels the window pass left behind. */
+    ServicePendingPrePresentPpm();
 
 consume:
     if (s_remaining > 0)

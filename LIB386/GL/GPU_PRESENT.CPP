@@ -330,6 +330,7 @@ static S32 AllocTexture(GLuint *tex, GLenum format, U32 w, U32 h, const void *pi
             return 0;
     }
     ConfigureNearest(*tex);
+    DrainGlErrors(); /* so the check below reports THIS allocation */
     glTexImage2D(GL_TEXTURE_2D, 0, (GLint)format, (GLsizei)w, (GLsizei)h, 0, format,
                  GL_UNSIGNED_BYTE, pixels);
     return (glGetError() == GL_NO_ERROR) ? 1 : 0;
@@ -1016,9 +1017,19 @@ static void ServiceWindowCapture(U32 outW, U32 outH) {
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    DrainGlErrors();
     s_scope = SCOPE_TEST;
     ReadPixelsScoped(0, 0, outW, outH, scratch);
     s_scope = SCOPE_NONE;
+    if (glGetError() != GL_NO_ERROR) {
+        /* A failed read leaves the scratch uninitialised, and uninitialised
+           memory presented as a photograph of the screen is worse than no
+           photograph. */
+        free(scratch);
+        free(s_windowCapture);
+        s_windowCapture = NULL;
+        return;
+    }
 
     for (y = 0; y < outH; y++) {
         const U8 *src = scratch + (size_t)(outH - 1 - y) * (size_t)outW * 4u;
@@ -1159,10 +1170,18 @@ void GpuPresent_ServiceRecovery(void) {
     s_recoveryAttempts++;
 
     why[0] = '\0';
-    /* The context is recreated, not just the objects in it: if the context is
-       the thing that was lost, recreating objects inside it cannot work, and if
-       it was not, a fresh one costs a few milliseconds while the software path
-       keeps the game on screen. */
+
+    /* Cheapest first: the resources, on the context we already have. Corrupted
+       or half-created resources are the common case, and rebuilding them does
+       not disturb a context that is working. */
+    if (Window_GlHasContext() && GpuPresent_InitResources(s_fbW, s_fbH, why, sizeof(why))) {
+        GpuPresent_Apply(GPU_EV_RECOVERED);
+        s_recoveryAttempts = 0;
+        s_recoveryBackoff = 0;
+        return;
+    }
+
+    /* Then the context itself, which is what a real loss takes away. */
     if (Window_GlRecreateContext() && GpuPresent_InitResources(s_fbW, s_fbH, why, sizeof(why))) {
         GpuPresent_Apply(GPU_EV_RECOVERED);
         s_recoveryAttempts = 0;
@@ -1170,12 +1189,16 @@ void GpuPresent_ServiceRecovery(void) {
         return;
     }
 
-    if (s_recoveryAttempts >= GPU_RECOVERY_MAX_ATTEMPTS) {
-        /* Terminal for the session (§7). The player is told once; the latch
-           that guarantees "once" lives in GPU_PRESENT_STATE. */
+    /* Terminal for the session (§7), and terminal IMMEDIATELY if the window
+       will not give us a context at all: retrying then would leave the game
+       with no presenter for as long as the retries last, and §7 does not allow
+       a state that presents nothing. The player is told once; the latch that
+       guarantees "once" lives in GPU_PRESENT_STATE. */
+    if (!Window_GlHasContext() || s_recoveryAttempts >= GPU_RECOVERY_MAX_ATTEMPTS) {
         GpuPresent_Apply(GPU_EV_RECOVERY_EXHAUSTED);
         s_recoveryAttempts = 0;
         s_recoveryBackoff = 0;
+        Window_FallBackToSoftwarePresenter();
     }
 }
 
@@ -1248,9 +1271,7 @@ static S32 ReadTarget(U32 *outArgb, U32 fbW, U32 fbH) {
         return 0;
 
     glBindFramebuffer(GL_FRAMEBUFFER, s_fbo);
-    s_scope = SCOPE_CAPTURE;
-    ReadPixelsScoped(0, 0, fbW, fbH, scratch);
-    s_scope = SCOPE_NONE;
+    ReadPixelsScoped(0, 0, fbW, fbH, scratch); /* the caller owns the scope */
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     PackRgba(scratch, outArgb, fbW, fbH);
@@ -1259,6 +1280,7 @@ static S32 ReadTarget(U32 *outArgb, U32 fbW, U32 fbH) {
 }
 
 S32 GpuPresent_CaptureComposite(U32 *outArgb, U32 fbW, U32 fbH) {
+    S32 ok;
     /* Gate 1b's subject, and deliberately NOT a re-render: the target still
        holds the very pixels the window pass just scaled onto the screen, so
        this is the frame the player saw rather than a second composite that
@@ -1267,7 +1289,10 @@ S32 GpuPresent_CaptureComposite(U32 *outArgb, U32 fbW, U32 fbH) {
        Take this BEFORE CaptureBaseResolve, which overwrites the target. */
     if (!s_hasFrame)
         return 0;
-    return ReadTarget(outArgb, fbW, fbH);
+    s_scope = SCOPE_CAPTURE;
+    ok = ReadTarget(outArgb, fbW, fbH);
+    s_scope = SCOPE_NONE;
+    return ok;
 }
 
 S32 GpuPresent_CaptureBaseResolve(U32 *outArgb, U32 fbW, U32 fbH) {
@@ -1283,11 +1308,16 @@ S32 GpuPresent_CaptureBaseResolve(U32 *outArgb, U32 fbW, U32 fbH) {
     if (!s_up)
         return 0;
 
+    /* The scope covers the RENDERS as well as the read. Setting it only around
+       the read left the restore render looking like a production composite to
+       the counters -- the evidence manufacturing the activity it is evidence
+       of, which is the defect this scoping was introduced to prevent. */
+    s_scope = SCOPE_CAPTURE;
     RenderComposite(0, 1.0f, 1.0f, 0);
     ok = ReadTarget(outArgb, fbW, fbH);
-
     if (s_hasFrame)
         RenderComposite(s_lastPanelOn, s_lastPanelScaleX, s_lastPanelScaleY, s_lastMaskOn);
+    s_scope = SCOPE_NONE;
     return ok;
 }
 
@@ -1338,6 +1368,11 @@ S32 GpuPresent_IsRequested(void) {
 
 S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
     GLuint names[9];
+    GLuint fbo;
+    GLuint vbo;
+    GLuint progA;
+    GLuint progB;
+    U32 baseline;
     U32 i;
     U32 survivors = 0;
 
@@ -1354,6 +1389,11 @@ S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
     names[6] = s_texComposite;
     names[7] = s_texSoftware;
     names[8] = s_texDummy;
+    fbo = s_fbo;
+    vbo = s_vbo;
+    progA = s_progComposite;
+    progB = s_progBlit;
+    baseline = s_liveObjects;
 
     /* The CONTEXT goes, not just its contents. That is what a real loss does,
        and it is the difference between exercising the recreation path and
@@ -1368,17 +1408,44 @@ S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
             (unsigned)GpuPresent_LiveObjectCount());
         return 0;
     }
+    /* Ask the DRIVER, for every kind of object, not just textures -- and note
+       what this can and cannot show. In a replaced context these names have no
+       meaning, so a "no" here is expected rather than impressive; what would be
+       informative is a "yes", which would mean something outlived the context
+       it belonged to. It is a cheap check for a real mistake, not a proof of
+       absence, and §6's allocation accounting is the counter below. */
     for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if (names[i] != 0 && glIsTexture(names[i]))
             survivors++;
     }
+    if (fbo != 0 && glIsFramebuffer(fbo))
+        survivors++;
+    if (vbo != 0 && glIsBuffer(vbo))
+        survivors++;
+    if (progA != 0 && glIsProgram(progA))
+        survivors++;
+    if (progB != 0 && glIsProgram(progB))
+        survivors++;
     if (survivors != 0) {
-        Say(why, whyLen, "%u texture name(s) are still live after the context went",
+        Say(why, whyLen, "%u GL object(s) are still live after the context went",
             (unsigned)survivors);
         return 0;
     }
 
-    return GpuPresent_InitResources(fbW, fbH, why, whyLen);
+    if (!GpuPresent_InitResources(fbW, fbH, why, whyLen))
+        return 0;
+
+    /* §11.8: "allocation counter returns to baseline". Asserted here rather
+       than left for a human to read off two numbers in a log. The panel texture
+       is created lazily on the first frame that has a panel, so a baseline
+       taken with the console open is one higher than one taken without; the
+       comparison allows for exactly that and nothing else. */
+    if (s_liveObjects != baseline && s_liveObjects + 1 != baseline) {
+        Say(why, whyLen, "GL object count is %u after the cycle, was %u before",
+            (unsigned)s_liveObjects, (unsigned)baseline);
+        return 0;
+    }
+    return 1;
 }
 
 S32 GpuPresent_TestInjectFailure(const char *point) {

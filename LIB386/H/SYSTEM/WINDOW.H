@@ -82,6 +82,21 @@ void Window_GlPaceAndSwap(S32 paced);
  * Returns false if the new context could not be created or made current, which
  * leaves GPU mode unrecoverable for the session. */
 bool Window_GlRecreateContext(void);
+
+/* Whether a GL context exists at all. Distinct from Window_IsGlMode only in
+ * intent: recovery asks this to decide whether it can retry resources on the
+ * context it has, or must go and get a new one. */
+bool Window_GlHasContext(void);
+
+/* End the session on the software presenter: destroy the GL context and bring
+ * up the SDL renderer the engine shipped with.
+ *
+ * One way, matching §7's software_fallback being terminal for the session. The
+ * two presenters are mutually exclusive -- an SDL renderer creates its own GL
+ * context on the same window -- so this is a handover, not an addition. It is
+ * what makes §7's "no state crashes or presents nothing" true even when the GL
+ * context cannot be recreated at all. */
+void Window_FallBackToSoftwarePresenter(void);
 bool LockRendererTexture(void **pixels, int *pitch);
 void UnlockAndPresentRendererTexture();
 void WindowToSurfaceCoords(S32 windowX, S32 windowY, S32 *surfaceX, S32 *surfaceY);

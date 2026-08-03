@@ -3,6 +3,7 @@
 #include "../TOUCH_INPUT.H"
 
 #include <SVGA/VIDEO.H>
+#include <SYSTEM/WINDOW.H>
 
 #include <GL/GPU_PRESENT.H>
 #include <SYSTEM/GPU_PRESENT_STATE.H>
@@ -1477,8 +1478,15 @@ static void cmd_gpu(int argc, const char *argv[]) {
            session: a path that has failed hard, retried mid-session, risks
            oscillating between renderers while the player is trying to play.
            Turning GPU mode back ON is a restart, and `Gpu=0` in lba2.cfg. */
+        /* The route the contract's table actually provides: gpu_active has no
+           edge straight to software_fallback, and inventing one here would have
+           been a second, undocumented state machine. Losing the context and
+           then exhausting recovery is the same path a real failure takes. */
+        GpuPresent_Apply(GPU_EV_CONTEXT_LOST);
         GpuPresent_Apply(GPU_EV_RECOVERY_EXHAUSTED);
-        GpuPresent_Apply(GPU_EV_INIT_FAILED);
+        /* And actually hand the window over, rather than only changing the
+           enum: the state machine says who should present, this makes it so. */
+        Window_FallBackToSoftwarePresenter();
         Console_Print("gpu: now %s for this session", GpuPresent_StateName(GpuPresent_Current()));
         return;
     }

@@ -32,6 +32,10 @@ SDL_Texture *sdlTexture = NULL;
    than promised. When it is not, this file behaves exactly as it did before
    P3, which is what lets AT-4 keep its hash with the GPU path compiled in. */
 static SDL_GLContext sdlGLContext = NULL;
+/* The vsync the game last asked for, so a presenter created mid-session (the
+   software fallback) comes up with the player's setting rather than SDL's
+   default. */
+static int s_vsyncRequested = 1;
 U32 windowSurfaceResX = 0;
 U32 windowSurfaceResY = 0;
 bool windowFullscreenEnabled = false;
@@ -341,18 +345,80 @@ static bool CreateGlContext(void) {
     return true;
 }
 
-bool Window_GlRecreateContext(void) {
-    if (sdlGLContext == NULL || sdlWindow == NULL)
+/* Bring up the SDL renderer and its streaming texture -- the presenter this
+   file used before P3, and the one the session ends on if GL cannot be made to
+   work. Idempotent. */
+static bool CreateSdlPresenter(void) {
+    if (sdlWindow == NULL)
         return false;
-    /* The presenter's objects belong to the context that is about to go, so
-       they are dropped first -- not because the driver needs it (it does not,
-       the names die with the context) but because the module's own bookkeeping
-       has to match, and that bookkeeping is the leak evidence §6 asks for. */
-    GpuPresent_DestroyResources();
-    SDL_GL_MakeCurrent(sdlWindow, NULL);
-    SDL_GL_DestroyContext(sdlGLContext);
-    sdlGLContext = NULL;
+    if (sdlRenderer != NULL && sdlTexture != NULL)
+        return true;
+    if (sdlRenderer == NULL) {
+        sdlRenderer = SDL_CreateRenderer(sdlWindow, NULL);
+        if (sdlRenderer == NULL) {
+            Log_Error("Unable to create the SDL renderer for the software presenter.\n"
+                      "\tSDL message: %s",
+                      SDL_GetError());
+            return false;
+        }
+        SDL_SetRenderVSync(sdlRenderer, s_vsyncRequested ? 1 : 0);
+    }
+    if (sdlTexture == NULL) {
+        sdlTexture = SDL_CreateTexture(sdlRenderer, SDL_PIXELFORMAT_ARGB8888,
+                                       SDL_TEXTUREACCESS_STREAMING, (int)windowSurfaceResX,
+                                       (int)windowSurfaceResY);
+        if (sdlTexture == NULL) {
+            Log_Error("Unable to create the SDL streaming texture at %ux%u.\n"
+                      "\tSDL message: %s",
+                      windowSurfaceResX, windowSurfaceResY, SDL_GetError());
+            return false;
+        }
+        SDL_SetTextureScaleMode(sdlTexture, SDL_SCALEMODE_NEAREST);
+    }
+    SetLogicalPresentation(windowSurfaceResX, windowSurfaceResY);
+    return true;
+}
+
+bool Window_GlHasContext(void) {
+    return sdlGLContext != NULL;
+}
+
+bool Window_GlRecreateContext(void) {
+    if (sdlWindow == NULL)
+        return false;
+    if (sdlGLContext != NULL) {
+        /* The presenter's objects belong to the context that is about to go, so
+           they are dropped first -- not because the driver needs it (it does
+           not, the names die with the context) but because the module's own
+           bookkeeping has to match, and that bookkeeping is what §6's
+           allocation accounting reads. */
+        GpuPresent_DestroyResources();
+        SDL_GL_MakeCurrent(sdlWindow, NULL);
+        SDL_GL_DestroyContext(sdlGLContext);
+        sdlGLContext = NULL;
+    }
+    /* Deliberately NOT gated on there having been a context: a retry after a
+       failed creation has to be able to succeed, and an early return on
+       sdlGLContext == NULL would make every later attempt fail by definition. */
     return CreateGlContext();
+}
+
+void Window_FallBackToSoftwarePresenter(void) {
+    /* One way, and terminal for the session (§7). The two presenters are
+       mutually exclusive -- an SDL renderer creates its own GL context on the
+       same window -- so the GL one goes before the other arrives.
+
+       This is what makes "no state presents nothing" true rather than hoped
+       for: whatever else has failed, the window ends up with a presenter that
+       works, and it is the one the engine shipped with. */
+    if (sdlGLContext != NULL) {
+        GpuPresent_DestroyResources();
+        SDL_GL_MakeCurrent(sdlWindow, NULL);
+        SDL_GL_DestroyContext(sdlGLContext);
+        sdlGLContext = NULL;
+    }
+    if (!CreateSdlPresenter())
+        Log_Error("Neither presenter is available; the window cannot be updated.");
 }
 
 static void DestroyGlContext(void) {
@@ -751,14 +817,25 @@ void PresentRendererFrame(const void *pixels, U32 pitch) {
         U32 outW = 0;
         U32 outH = 0;
         Window_GlDrawableSize(&outW, &outH);
-        if (outW != 0 && outH != 0)
-            (void)GpuPresent_PresentSoftwareFrame(pixels, pitch, windowSurfaceResX,
-                                                  windowSurfaceResY, outW, outH, 1);
-        return;
+        if (outW != 0 && outH != 0 &&
+            GpuPresent_PresentSoftwareFrame(pixels, pitch, windowSurfaceResX, windowSurfaceResY,
+                                            outW, outH, 1))
+            return;
+
+        /* GL cannot even upload and blit a finished frame -- the context is
+           unusable, or its resources never came up. Presenting nothing is not
+           an option §7 allows, so the session ends on the presenter the engine
+           shipped with, starting with this frame. */
+        Log_Error("The GL context cannot present at all; switching to the software "
+                  "presenter for the rest of the session.");
+        GpuPresent_Apply(GPU_EV_RECOVERY_EXHAUSTED);
+        GpuPresent_Apply(GPU_EV_INIT_FAILED);
+        Window_FallBackToSoftwarePresenter();
     }
 
-    assert(sdlRenderer != NULL);
-    assert(sdlTexture != NULL);
+    if ((sdlRenderer == NULL || sdlTexture == NULL) && !CreateSdlPresenter())
+        return; /* nothing can present; the error is already logged */
+
     SDL_UpdateTexture(sdlTexture, NULL, pixels, (int)pitch);
     PresentCurrentTexture(true);
 }
@@ -933,6 +1010,7 @@ bool Window_SupportsWindowedMode(void) {
 }
 
 void Window_SetVSync(int enabled) {
+    s_vsyncRequested = enabled ? 1 : 0;
     if (Window_IsGlMode()) {
         SDL_GL_SetSwapInterval(enabled ? 1 : 0);
         return;
