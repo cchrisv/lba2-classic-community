@@ -165,18 +165,25 @@ S32 CamRel_TryDrive(void *p) {
 
     /* Mid-jump: freeze player turn, matching ManualRealAngle's RestartMove
        when (Jumping & 1023). We still claim the stick so the digitizer does
-       not inject tank LEFT/RIGHT under the hero mid-air. */
-    if (!(Jumping & 1023)) {
-        ptrobj->Obj.Beta = CamRel_LerpBeta(ptrobj->Obj.Beta, target,
-                                           CAMREL_ROT_DIVISOR,
-                                           CAMREL_ROT_MIN_STEP,
-                                           CAMREL_ROT_THRESHOLD);
+       not inject tank LEFT/RIGHT under the hero mid-air. Clear LastJoyFlag
+       too: a walk that entered the jump left it TRUE and LastMyJoy forced to
+       I_UP, so stick release would hit the tank idle gate and InitAnim(RIEN)
+       — cancelling the ANIM_THEN jump. Tank avoids that by clearing
+       LastJoyFlag when I_UP is held into a jump (OBJECT.CPP). */
+    if (Jumping & 1023) {
+        LastJoyFlag = FALSE;
+        return TRUE;
     }
 
+    ptrobj->Obj.Beta = CamRel_LerpBeta(ptrobj->Obj.Beta, target,
+                                       CAMREL_ROT_DIVISOR,
+                                       CAMREL_ROT_MIN_STEP,
+                                       CAMREL_ROT_THRESHOLD);
+
     /* Walk when the tank path would honour I_UP — not while firing a weapon
-       (unless ActionNormal), not mid-jump. Jumping&1024 is the run-jump
-       wind-up and still walks (OBJECT.CPP keeps MARCHE through it). */
-    allowWalk = (!(Input & I_FIRE) || ActionNormal) && !(Jumping & 1023);
+       (unless ActionNormal). Jumping&1024 is the run-jump wind-up and still
+       walks (OBJECT.CPP keeps MARCHE through it). */
+    allowWalk = (!(Input & I_FIRE) || ActionNormal);
 
     if (allowWalk) {
         if (Pushing) {
