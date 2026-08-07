@@ -30,7 +30,7 @@
 S32 ModernEnabled = FALSE;
 
 static S32 s_yaw = 0;   /* world heading the camera looks along (0..4095) */
-static S32 s_pitch = 200;
+static S32 s_pitch = 320; /* default overhead */
 static S32 s_boom = 11000;
 static S32 s_facing = 0; /* Mario facing — follows move dir (0..4095) */
 static S32 s_synced = FALSE;
@@ -46,6 +46,7 @@ static S32 s_groundSettling = 0;
 static S32 s_prevJumpKey = 0;
 static S32 s_prevDiveKey = 0;
 static S32 s_lookIdleFrames = 0;
+static S32 s_lookHold = 0; /* frames manual look pauses behind-follow */
 static S32 s_wasMoving = 0;
 static S32 s_wasOwnable = 0;
 static S32 s_lookRelative = 0;
@@ -198,15 +199,25 @@ static S32 s_airFrames = 0;   /* frames airborne (guards false early land) */
 #define MODERN_DUST_SPEED 160
 #endif
 
-/* Lakitu: only while holding pure camera-forward. */
-#ifndef MODERN_LOOK_IDLE_FRAMES
-#define MODERN_LOOK_IDLE_FRAMES 30
+/* Always-behind outdoor cam. Manual look pauses follow briefly, then the
+   rig eases back behind facing + toward an overhead pitch. */
+#ifndef MODERN_LOOK_HOLD_FRAMES
+#define MODERN_LOOK_HOLD_FRAMES 35
 #endif
 #ifndef MODERN_YAW_FOLLOW_DIV
-#define MODERN_YAW_FOLLOW_DIV 18
+#define MODERN_YAW_FOLLOW_DIV 10
 #endif
 #ifndef MODERN_YAW_FOLLOW_MIN
-#define MODERN_YAW_FOLLOW_MIN 6
+#define MODERN_YAW_FOLLOW_MIN 8
+#endif
+#ifndef MODERN_PITCH_OVERHEAD
+#define MODERN_PITCH_OVERHEAD 320
+#endif
+#ifndef MODERN_PITCH_EASE
+#define MODERN_PITCH_EASE 10
+#endif
+#ifndef MODERN_PITCH_MIN_STEP
+#define MODERN_PITCH_MIN_STEP 2
 #endif
 
 #define MODERN_ISO_FORWARD CAMREL_ISO_SCREEN_UP
@@ -374,36 +385,51 @@ static S32 AccelStep(void) {
     return (CubeMode == CUBE_EXTERIEUR) ? MODERN_ACCEL : MODERN_ACCEL_IN;
 }
 
-/* Soft ease camera yaw toward facing — pure camera-forward only.
-   Never chase when |error| > ~90°: walking toward the lens used to spin
-   the rig 180° ("randomly behind then forward"). Hold angle instead; the
-   player recenters with MMB / I_CAMERA. */
-#ifndef MODERN_YAW_FOLLOW_MAX
-#define MODERN_YAW_FOLLOW_MAX 768 /* ~67° — refuse larger corrections */
-#endif
-static void LakituAssist(S32 pureForward) {
+/* Keep the camera behind + overhead. Shortest-path yaw ease toward facing;
+   pitch eases back to MODERN_PITCH_OVERHEAD after manual look ends. */
+static void AlwaysBehindCam(void) {
     S32 d, step, ad;
 
     if (CubeMode != CUBE_EXTERIEUR)
         return;
-    if (!pureForward)
+
+    if (s_lookHold > 0) {
+        s_lookHold--;
         return;
-    if (s_lookIdleFrames < MODERN_LOOK_IDLE_FRAMES)
-        return;
+    }
 
     d = AngleDiff(s_yaw, s_facing);
     ad = Abs32(d);
-    if (ad > MODERN_YAW_FOLLOW_MAX)
-        return;
     if (ad < MODERN_YAW_FOLLOW_MIN) {
         s_yaw = Wrap4096(s_facing);
-        return;
+    } else {
+        step = d / MODERN_YAW_FOLLOW_DIV;
+        if (step == 0)
+            step = (d > 0) ? MODERN_YAW_FOLLOW_MIN : -MODERN_YAW_FOLLOW_MIN;
+        /* Cap per-frame turn so a full 180° orbit stays smooth, not a snap. */
+        if (step > 48)
+            step = 48;
+        else if (step < -48)
+            step = -48;
+        s_yaw = Wrap4096(s_yaw + step);
+        s_forceApply = TRUE;
     }
-    step = d / MODERN_YAW_FOLLOW_DIV;
-    if (step == 0)
-        step = (d > 0) ? MODERN_YAW_FOLLOW_MIN : -MODERN_YAW_FOLLOW_MIN;
-    s_yaw = Wrap4096(s_yaw + step);
-    s_forceApply = TRUE;
+
+    if (s_pitch != MODERN_PITCH_OVERHEAD) {
+        S32 pd = MODERN_PITCH_OVERHEAD - s_pitch;
+        S32 pstep = pd / MODERN_PITCH_EASE;
+        if (pstep == 0)
+            pstep = (pd > 0) ? MODERN_PITCH_MIN_STEP : -MODERN_PITCH_MIN_STEP;
+        if ((pd > 0 AND pstep > pd) OR(pd < 0 AND pstep < pd))
+            s_pitch = MODERN_PITCH_OVERHEAD;
+        else
+            s_pitch += pstep;
+        if (s_pitch < FOLLOW_CAM_ALPHA_MIN)
+            s_pitch = FOLLOW_CAM_ALPHA_MIN;
+        if (s_pitch > FOLLOW_CAM_ALPHA_MAX)
+            s_pitch = FOLLOW_CAM_ALPHA_MAX;
+        s_forceApply = TRUE;
+    }
 }
 
 static void UpdateLean(void) {
@@ -776,7 +802,7 @@ void Modern_SyncFromWorld(void) {
             s_yaw = Wrap4096(hero->Beta);
         s_pitch = AlphaCam;
         if (s_pitch < FOLLOW_CAM_ALPHA_MIN)
-            s_pitch = 200;
+            s_pitch = MODERN_PITCH_OVERHEAD;
         if (s_pitch > FOLLOW_CAM_ALPHA_MAX)
             s_pitch = FOLLOW_CAM_ALPHA_MAX;
         if (FollowCamBaseDist > 0)
@@ -794,6 +820,7 @@ void Modern_SyncFromWorld(void) {
     s_prevJumpKey = 0;
     s_prevDiveKey = 0;
     s_lookIdleFrames = 0;
+    s_lookHold = 0;
     s_wasMoving = 0;
     s_vx = s_vy = s_vz = 0;
     s_speed = 0;
@@ -819,6 +846,8 @@ void Modern_SyncFromWorld(void) {
 
 void Modern_Recenter(void) {
     s_yaw = Wrap4096(s_facing);
+    s_pitch = MODERN_PITCH_OVERHEAD;
+    s_lookHold = 0;
     s_forceApply = TRUE;
     FirstTime = AFF_ALL_FLIP;
 }
@@ -1002,6 +1031,7 @@ void Modern_UpdateLook(void) {
             s_pitch = FOLLOW_CAM_ALPHA_MAX;
         FirstTime = AFF_ALL_FLIP;
         s_lookIdleFrames = 0;
+        s_lookHold = MODERN_LOOK_HOLD_FRAMES; /* pause behind-follow */
     } else if (s_lookIdleFrames < 100000) {
         s_lookIdleFrames++;
     }
@@ -1040,6 +1070,9 @@ void Modern_ApplyCamera(void) {
     if (CubeMode != CUBE_EXTERIEUR)
         return;
     EnsureSynced();
+
+    /* Always park behind facing (+ overhead) unless manual look is held. */
+    AlwaysBehindCam();
 
     hero = &ListObjet[NumObjFollow].Obj;
 
@@ -1261,8 +1294,7 @@ S32 Modern_UpdatePlayer(void *p) {
         if (s_animRate > 320)
             s_animRate = 320;
 
-        pureForward = !fromStick && keyDeg == 90;
-        LakituAssist(pureForward);
+        (void)pureForward; /* behind-follow runs in Modern_ApplyCamera */
         s_wasMoving = 1;
         s_idleFrames = 0;
         UpdateLean();
