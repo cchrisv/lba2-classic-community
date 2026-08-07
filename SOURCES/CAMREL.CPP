@@ -1,0 +1,177 @@
+#include "CAMREL.H"
+
+#include <math.h>
+
+/* P2 camera-relative locomotion. See CAMREL.H and PORT_PLAN §5.2.
+   The angle helpers below are pure and host-tested; the ownership/drive
+   path that follows needs the live engine and is excluded from that build. */
+
+S32 CamRelEnabled = FALSE;
+
+/* Hero turn feel: match the tight ManualCamera orbit lerp (divisor 2) so the
+   body keeps up with a camera the player is also orbiting. Tunable later; not
+   derived from anything measured yet. */
+#ifndef CAMREL_ROT_DIVISOR
+#define CAMREL_ROT_DIVISOR 2
+#endif
+#ifndef CAMREL_ROT_MIN_STEP
+#define CAMREL_ROT_MIN_STEP 3
+#endif
+#ifndef CAMREL_ROT_THRESHOLD
+#define CAMREL_ROT_THRESHOLD 10
+#endif
+
+S32 CamRel_CameraForward(S32 betaCam) {
+    return (2048 - (betaCam & 4095)) & 4095;
+}
+
+S32 CamRel_StickDegreesToOffset(float deg) {
+    /* Screen-up (90°) → offset 0. Positive degrees CCW in atan2 space become
+       negative engine units so stick-right faces screen-right when composed
+       with CamRel_CameraForward (verified by the host tests' chirality cases). */
+    float wrapped = deg;
+    while (wrapped < 0.0f)
+        wrapped += 360.0f;
+    while (wrapped >= 360.0f)
+        wrapped -= 360.0f;
+
+    S32 units = (S32)lroundf((90.0f - wrapped) * (4096.0f / 360.0f));
+    return units & 4095;
+}
+
+S32 CamRel_TargetBeta(S32 camForward, float stickDeg) {
+    return (camForward + CamRel_StickDegreesToOffset(stickDeg)) & 4095;
+}
+
+S32 CamRel_LerpBeta(S32 current, S32 target, S32 divisor, S32 minStep,
+                    S32 threshold) {
+    S32 cur = current & 4095;
+    S32 tgt = target & 4095;
+    S32 diff = tgt - cur;
+
+    if (diff > 2048)
+        diff -= 4096;
+    if (diff < -2048)
+        diff += 4096;
+
+    if (diff <= threshold && diff >= -threshold)
+        return tgt;
+
+    if (divisor < 1)
+        divisor = 1;
+    if (minStep < 1)
+        minStep = 1;
+
+    S32 step = diff / divisor;
+    if (step >= 0 && step < minStep)
+        step = (diff > 0) ? minStep : -minStep;
+    else if (step < 0 && step > -minStep)
+        step = -minStep;
+
+    return (cur + step) & 4095;
+}
+
+#ifndef LBA2_CAMREL_TEST
+
+#include "C_EXTERN.H"
+#include "JOYSTICK.H"
+#include "INPUT.H"
+#include "OBJECT.H"
+
+#include "3DEXT/VAR_EXT.H"
+
+/* Same Chebyshev magnitude as INPUT_INTENT's StickMagnitudePct, but we only
+   need "past the deadzone?" here — the walk/run choice stays with the intent
+   layer. */
+static S32 StickPastDeadzone(S16 *outX, S16 *outY) {
+    S16 x = 0, y = 0;
+    S32 ax, ay, mag;
+
+    JoystickGetLeftStick(&x, &y);
+    *outX = x;
+    *outY = y;
+
+    ax = (x < 0) ? -(S32)x : (S32)x;
+    ay = (y < 0) ? -(S32)y : (S32)y;
+    if (ax > 32767)
+        ax = 32767;
+    if (ay > 32767)
+        ay = 32767;
+    mag = (ax > ay) ? ax : ay;
+    return mag > JoystickDeadzone;
+}
+
+static S32 EdgeModeBlocks(T_OBJET *ptrobj) {
+    if (!CamRelEnabled)
+        return TRUE;
+    if (CubeMode != CUBE_EXTERIEUR)
+        return TRUE;
+    if (CinemaMode)
+        return TRUE;
+    if (FlagClimbing || PtrZoneClimb != NULL)
+        return TRUE;
+    if (ptrobj == NULL)
+        return TRUE;
+    if (ptrobj->Move != MOVE_MANUAL)
+        return TRUE;
+    if (ptrobj->WorkFlags & (SKATING | FALLING))
+        return TRUE;
+    if (ptrobj->WorkFlags & ANIM_MASTER_ROT)
+        return TRUE;
+    return FALSE;
+}
+
+S32 CamRel_OwnsLeftStick(void) {
+    /* JOYSTICK polls before DoDir; ListObjet[NUM_PERSO] is always the hero. */
+    return !EdgeModeBlocks(&ListObjet[NUM_PERSO]);
+}
+
+S32 CamRel_TryDrive(void *p) {
+    T_OBJET *ptrobj = (T_OBJET *)p;
+    S16 lx, ly;
+    float deg;
+    S32 target;
+    S32 allowWalk;
+
+    if (EdgeModeBlocks(ptrobj))
+        return FALSE;
+    if (!StickPastDeadzone(&lx, &ly))
+        return FALSE;
+
+    /* atan2(-y, x): 0° = east, 90° = north. Same convention as
+       ApplyStickDirection (JOYSTICK.CPP). */
+    deg = atan2f((float)-ly, (float)lx) * (180.0f / (float)M_PI);
+
+    target = CamRel_TargetBeta(CamRel_CameraForward(BetaCam), deg);
+
+    /* Mid-jump: freeze player turn, matching ManualRealAngle's RestartMove
+       when (Jumping & 1023). We still claim the stick so the digitizer does
+       not inject tank LEFT/RIGHT under the hero mid-air. */
+    if (!(Jumping & 1023)) {
+        ptrobj->Obj.Beta = CamRel_LerpBeta(ptrobj->Obj.Beta, target,
+                                           CAMREL_ROT_DIVISOR,
+                                           CAMREL_ROT_MIN_STEP,
+                                           CAMREL_ROT_THRESHOLD);
+    }
+
+    /* Walk when the tank path would honour I_UP — not while firing a weapon
+       (unless ActionNormal), not mid-jump. Jumping&1024 is the run-jump
+       wind-up and still walks (OBJECT.CPP keeps MARCHE through it). */
+    allowWalk = (!(Input & I_FIRE) || ActionNormal) && !(Jumping & 1023);
+
+    if (allowWalk) {
+        if (Pushing) {
+            InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
+        } else if (Input & I_ESQUIVE) {
+            if (ptrobj->FlagAnim != ANIM_ALL_THEN)
+                InitAnim(GEN_ANIM_ESQUIVE_AVANT, ANIM_ALL_THEN, NUM_PERSO);
+        } else {
+            InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
+        }
+        LastJoyFlag = TRUE;
+    }
+
+    return TRUE;
+}
+
+#endif /* !LBA2_CAMREL_TEST */

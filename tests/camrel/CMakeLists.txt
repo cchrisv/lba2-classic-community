@@ -1,0 +1,5 @@
+add_executable(test_camrel test_camrel.cpp ${CMAKE_SOURCE_DIR}/SOURCES/CAMREL.CPP)
+target_include_directories(test_camrel PRIVATE ${CMAKE_SOURCE_DIR}/SOURCES ${CMAKE_SOURCE_DIR}/LIB386/H)
+target_compile_definitions(test_camrel PRIVATE LBA2_CAMREL_TEST)
+add_test(NAME test_camrel COMMAND test_camrel)
+register_host_test(test_camrel)

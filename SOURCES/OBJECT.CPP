@@ -1,5 +1,6 @@
 #include "C_EXTERN.H"
 #include "INPUT_INTENT.H"
+#include "CAMREL.H"
 
 #include "DEMO_SEED.H"
 #include "SAVEGAME.H"
@@ -4381,6 +4382,18 @@ void DoDir(U8 numobj) {
                 AND(Input & (I_LEFT | I_RIGHT))) {
             // Magouille pour que les esquives interrompent les armes
             Input &= ~(I_FIRE);
+        }
+
+        /* P2 camera-relative stick: face the stick's screen-space heading and
+           walk forward. Owns the left stick (JOYSTICK skips digitising it) so
+           this must run instead of the tank LEFT=turn / UP=forward block, not
+           alongside it. Keyboard and D-pad still fall through below. */
+        if (numobj == NUM_PERSO AND CamRel_TryDrive(ptrobj)) {
+            RestartMove(&ptrobj->BoundAngle.Move);
+            LastInput = Input;
+            LastMyJoy = (Input & I_JOY);
+            LastMyFire = (Input & I_FIRE);
+            break;
         }
 
         if (!(Input & I_FIRE) OR ActionNormal) {
