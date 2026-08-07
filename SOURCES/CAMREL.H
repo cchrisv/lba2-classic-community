@@ -37,7 +37,8 @@ S32 CamRel_TryDrive(void *ptrobj);
 S32 CamRel_CameraForward(S32 betaCam);
 
 /* Stick degrees (atan2 convention: 0=east, 90=north/screen-up) → offset from
-   screen-north in engine units, wrapped to 0..4095. */
+   screen-north in engine units, wrapped to 0..4095. Sign matches
+   ManualRealAngle: stick-left = +1024 (I_LEFT), stick-right = −1024 (I_RIGHT). */
 S32 CamRel_StickDegreesToOffset(float deg);
 
 /* Compose a target hero Beta from camera forward and stick degrees. */

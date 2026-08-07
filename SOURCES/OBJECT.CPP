@@ -4387,11 +4387,15 @@ void DoDir(U8 numobj) {
         /* P2 camera-relative stick: face the stick's screen-space heading and
            walk forward. Owns the left stick (JOYSTICK skips digitising it) so
            this must run instead of the tank LEFT=turn / UP=forward block, not
-           alongside it. Keyboard and D-pad still fall through below. */
+           alongside it. Keyboard and D-pad still fall through below.
+           LastMyJoy is forced to I_UP: the stick never appears in Input while
+           owned, and the tank idle gate keys off (LastJoyFlag && I_JOY !=
+           LastMyJoy). Without a synthetic previous joy bit, releasing the stick
+           leaves ANIM_REPEAT MARCHE running forever. */
         if (numobj == NUM_PERSO AND CamRel_TryDrive(ptrobj)) {
             RestartMove(&ptrobj->BoundAngle.Move);
             LastInput = Input;
-            LastMyJoy = (Input & I_JOY);
+            LastMyJoy = I_UP;
             LastMyFire = (Input & I_FIRE);
             break;
         }

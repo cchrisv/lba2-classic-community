@@ -26,16 +26,20 @@ S32 CamRel_CameraForward(S32 betaCam) {
 }
 
 S32 CamRel_StickDegreesToOffset(float deg) {
-    /* Screen-up (90°) → offset 0. Positive degrees CCW in atan2 space become
-       negative engine units so stick-right faces screen-right when composed
-       with CamRel_CameraForward (verified by the host tests' chirality cases). */
+    /* Screen-up (90°) → offset 0.
+       Engine ground truth: ManualRealAngle maps I_LEFT → +Beta and I_RIGHT →
+       −Beta (OBJECT.CPP). The digitiser maps stick-left → I_LEFT. So stick-left
+       must add +1024 to camera-forward and stick-right −1024:
+           offset = (deg - 90) * 4096/360
+       (The first draft had the sign flipped and the host tests rubber-stamped
+       it; the convention is pinned against I_LEFT/I_RIGHT now.) */
     float wrapped = deg;
     while (wrapped < 0.0f)
         wrapped += 360.0f;
     while (wrapped >= 360.0f)
         wrapped -= 360.0f;
 
-    S32 units = (S32)lroundf((90.0f - wrapped) * (4096.0f / 360.0f));
+    S32 units = (S32)lroundf((wrapped - 90.0f) * (4096.0f / 360.0f));
     return units & 4095;
 }
 
@@ -80,12 +84,12 @@ S32 CamRel_LerpBeta(S32 current, S32 target, S32 divisor, S32 minStep,
 
 #include "3DEXT/VAR_EXT.H"
 
-/* Same Chebyshev magnitude as INPUT_INTENT's StickMagnitudePct, but we only
-   need "past the deadzone?" here — the walk/run choice stays with the intent
-   layer. */
+/* Euclidean deadzone — same predicate as ApplyStickDirection (JOYSTICK.CPP).
+   A Chebyshev test here opened a diagonal band where ownership blocked the
+   digitiser but TryDrive refused to drive, leaving the stick dead. */
 static S32 StickPastDeadzone(S16 *outX, S16 *outY) {
     S16 x = 0, y = 0;
-    S32 ax, ay, mag;
+    S32 ax, ay, mag2, dz;
 
     JoystickGetLeftStick(&x, &y);
     *outX = x;
@@ -97,8 +101,9 @@ static S32 StickPastDeadzone(S16 *outX, S16 *outY) {
         ax = 32767;
     if (ay > 32767)
         ay = 32767;
-    mag = (ax > ay) ? ax : ay;
-    return mag > JoystickDeadzone;
+    mag2 = ax * ax + ay * ay;
+    dz = JoystickDeadzone;
+    return mag2 > dz * dz;
 }
 
 static S32 EdgeModeBlocks(T_OBJET *ptrobj) {
@@ -117,6 +122,11 @@ static S32 EdgeModeBlocks(T_OBJET *ptrobj) {
     if (ptrobj->WorkFlags & (SKATING | FALLING))
         return TRUE;
     if (ptrobj->WorkFlags & ANIM_MASTER_ROT)
+        return TRUE;
+    /* DoDir returns before CamRel_TryDrive on ARRIMAGE (jetpack hover). If we
+       still claimed the stick, UpdateJoystick would skip digitising it and the
+       stick would be dead for the whole hover. Same predicate owns and drives. */
+    if (ptrobj->GenAnim == GEN_ANIM_ARRIMAGE)
         return TRUE;
     return FALSE;
 }
