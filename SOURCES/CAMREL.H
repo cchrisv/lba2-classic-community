@@ -11,15 +11,18 @@ extern "C" {
  *
  * When enabled in an exterior scene, the left stick — and, when the stick is
  * neutral, keyboard/D-pad I_JOY bits — point the hero at a screen-space
- * direction relative to the current camera yaw and walk him forward. Off by
- * default so AT-4 and Classic comparisons stay meaningful while this is tuned.
- * The modern keyboard pack (`kbm 1`) turns this on with WASD bindings.
+ * direction relative to the current camera yaw and walk him forward. Pure
+ * keyboard/D-pad S backpedals (face camera-forward + RECULE). Hero turns
+ * compensate AddBetaCam so FollowCam's world yaw stays put (otherwise A/D
+ * orbit the camera and screen-forward drifts — feels like tank controls).
+ * Off by default so AT-4 and Classic comparisons stay meaningful while this
+ * is tuned. The modern keyboard pack (`kbm 1`) turns this on with WASD.
  *
- * Edge modes that release the stick back to the digitiser: interiors, cinema,
- * climbing, vehicles, equipment (jetpack/protopack/…), jetpack hover
- * (ARRIMAGE), skating/falling, master-rotation. Mid-jump does NOT release —
- * it keeps ownership and freezes turn so the digitiser cannot inject tank
- * LEFT/RIGHT under the hero in the air.
+ * Edge modes that release the stick back to the digitiser: interiors (unless
+ * KBM pack), cinema, climbing, vehicles, equipment (jetpack/protopack/…),
+ * jetpack hover (ARRIMAGE), skating/falling, master-rotation. Mid-jump does
+ * NOT release — it keeps ownership and freezes turn so the digitiser cannot
+ * inject tank LEFT/RIGHT under the hero in the air.
  */
 
 /* Master switch. */

@@ -52,10 +52,14 @@ When `camrel 1` is set, exterior scenes drive the hero from camera-relative
 heading ([SOURCES/CAMREL.CPP](../SOURCES/CAMREL.CPP)): stick axes when live,
 otherwise keyboard/D-pad `I_JOY` bits mapped to the same degrees. The hero turns
 toward that heading with the tight ManualCamera orbit lerp and walks forward.
-Climbing, vehicles, interiors, cinema, equipment modes (jetpack / protopack / …)
-and jetpack hover (`ARRIMAGE`) release the stick digitiser so those shipping
-paths keep working. Mid-jump **keeps** ownership and freezes turn. Off by
-default so Classic comparisons and AT-4 stay meaningful while it is tuned.
+Hero turns also nudge `AddBetaCam` so FollowCam's world yaw stays put — without
+that, A/D orbit the camera and screen-forward drifts (reads as tank controls).
+Pure keyboard/D-pad S faces the camera and backpedals (`GEN_ANIM_RECULE`).
+Climbing, vehicles, interiors (unless `kbm 1`), cinema, equipment modes
+(jetpack / protopack / …) and jetpack hover (`ARRIMAGE`) release the stick
+digitiser so those shipping paths keep working. Mid-jump **keeps** ownership
+and freezes turn. Off by default so Classic comparisons and AT-4 stay
+meaningful while it is tuned.
 
 ### Modern keyboard + mouse pack (`kbm 1`)
 
@@ -64,7 +68,7 @@ camera, free mouse look, and a lower over-shoulder elevation:
 
 | Input | Action |
 |-------|--------|
-| WASD (arrows still work) | Camera-relative move |
+| WASD (arrows still work) | Camera-relative move (S = backpedal) |
 | Mouse / trackpad | Free look (orbit + tilt; no RMB hold) |
 | Shift | Run |
 | LMB or Alt | Attack |
@@ -73,7 +77,9 @@ camera, free mouse look, and a lower over-shoulder elevation:
 | Tab or I | Inventory |
 | H | Holomap |
 
-`kbm 0` restores the classic keyboard defaults and RMB-drag mouse orbit.
+Also forces `cam_hold_angle` on for the session so free-look yaw does not
+auto-recenter while walking. `kbm 0` restores the previous keys, mouse-drag
+mode, hold-angle, and related flags.
 
 ### Gamepad right stick
 

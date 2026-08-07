@@ -188,10 +188,15 @@ S32 CamRel_TryDrive(void *p) {
     T_OBJET *ptrobj = (T_OBJET *)p;
     S16 lx, ly;
     float deg;
-    S32 keyDeg;
+    S32 keyDeg = -1;
     S32 target;
     S32 allowWalk;
     S32 fromStick;
+    S32 backpedal;
+    S32 camForward;
+    S32 oldBeta;
+    S32 newBeta;
+    S32 dBeta;
 
     if (EdgeModeBlocks(ptrobj))
         return FALSE;
@@ -209,7 +214,17 @@ S32 CamRel_TryDrive(void *p) {
         deg = (float)keyDeg;
     }
 
-    target = CamRel_TargetBeta(CamRel_CameraForward(BetaCam), deg);
+    camForward = CamRel_CameraForward(BetaCam);
+
+    /* Pure keyboard/D-pad S: face the camera and backpedal. Facing 180° and
+       MARCHE-toward-camera is the old tank "turn and run" feel and reads as
+       directions being "way off" with free look. Stick keeps face-stick+walk
+       (including south) — that is the pad convention. */
+    backpedal = !fromStick && keyDeg == 270;
+    if (backpedal)
+        target = camForward;
+    else
+        target = CamRel_TargetBeta(camForward, deg);
 
     /* Mid-jump: freeze player turn, matching ManualRealAngle's RestartMove
        when (Jumping & 1023). We still claim the stick so the digitizer does
@@ -223,14 +238,26 @@ S32 CamRel_TryDrive(void *p) {
         return TRUE;
     }
 
-    ptrobj->Obj.Beta = CamRel_LerpBeta(ptrobj->Obj.Beta, target,
-                                       CAMREL_ROT_DIVISOR,
-                                       CAMREL_ROT_MIN_STEP,
-                                       CAMREL_ROT_THRESHOLD);
+    oldBeta = ptrobj->Obj.Beta;
+    newBeta = CamRel_LerpBeta(oldBeta, target,
+                              CAMREL_ROT_DIVISOR,
+                              CAMREL_ROT_MIN_STEP,
+                              CAMREL_ROT_THRESHOLD);
+    /* FollowCam always aims "behind hero" via (AddBetaCam + hero.Beta). If the
+       hero turns under CamRel without compensating AddBetaCam, the camera
+       orbits with him — screen-forward rotates while A/D is held and WASD
+       feels like tank-turn, not screen-space strafe. Keep world camera yaw
+       fixed; mouse/stick orbit still change AddBetaCam on their own. */
+    dBeta = (newBeta - oldBeta) & 4095;
+    if (dBeta > 2048)
+        dBeta -= 4096;
+    if (dBeta != 0)
+        AddBetaCam = (AddBetaCam - dBeta) & 4095;
+    ptrobj->Obj.Beta = newBeta;
 
-    /* Walk when the tank path would honour I_UP — not while firing a weapon
-       (unless ActionNormal). Jumping&1024 is the run-jump wind-up and still
-       walks (OBJECT.CPP keeps MARCHE through it). */
+    /* Walk / backpedal when the tank path would honour move — not while
+       firing a weapon (unless ActionNormal). Jumping&1024 is the run-jump
+       wind-up and still walks (OBJECT.CPP keeps MARCHE through it). */
     allowWalk = (!(Input & I_FIRE) || ActionNormal);
 
     if (allowWalk) {
@@ -238,7 +265,11 @@ S32 CamRel_TryDrive(void *p) {
             InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
         } else if (Input & I_ESQUIVE) {
             if (ptrobj->FlagAnim != ANIM_ALL_THEN)
-                InitAnim(GEN_ANIM_ESQUIVE_AVANT, ANIM_ALL_THEN, NUM_PERSO);
+                InitAnim(backpedal ? GEN_ANIM_ESQUIVE_ARRIERE
+                                   : GEN_ANIM_ESQUIVE_AVANT,
+                         ANIM_ALL_THEN, NUM_PERSO);
+        } else if (backpedal) {
+            InitAnim(GEN_ANIM_RECULE, ANIM_REPEAT, NUM_PERSO);
         } else {
             InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
         }

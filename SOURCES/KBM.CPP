@@ -34,6 +34,7 @@ static T_DEF_KEY s_savedKeys[MAX_INPUT];
 static S32 s_savedMouseDrag;
 static S32 s_savedHdPitch;
 static S32 s_savedFollow;
+static S32 s_savedHoldAngle;
 static S32 s_savedCamRel;
 static S32 s_savedIntent;
 
@@ -84,6 +85,7 @@ void Kbm_Apply(void) {
         s_savedMouseDrag = FlagMouseCameraDrag;
         s_savedHdPitch = FollowCamHDPitchGain;
         s_savedFollow = FollowCamera;
+        s_savedHoldAngle = FollowCamHoldAngle;
         s_savedCamRel = CamRelEnabled;
         s_savedIntent = IntentLayerEnabled;
         s_haveSaved = TRUE;
@@ -95,6 +97,9 @@ void Kbm_Apply(void) {
     CamRelEnabled = TRUE;
     IntentLayerEnabled = TRUE;
     FollowCamera = TRUE;
+    /* Free-look third person: keep AddBetaCam from auto-recentering while
+       walking so WASD stays screen-stable after CamRel's yaw compensation. */
+    FollowCamHoldAngle = TRUE;
     FlagMouseCamera = TRUE;
     FlagMouseCameraDrag = FALSE; /* free look — motion orbits without RMB */
 
@@ -113,6 +118,7 @@ void Kbm_Restore(void) {
         FlagMouseCameraDrag = s_savedMouseDrag;
         FollowCamHDPitchGain = s_savedHdPitch;
         FollowCamera = s_savedFollow;
+        FollowCamHoldAngle = s_savedHoldAngle;
         CamRelEnabled = s_savedCamRel;
         IntentLayerEnabled = s_savedIntent;
         s_haveSaved = FALSE;
