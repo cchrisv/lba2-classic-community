@@ -2,7 +2,6 @@
 #include "INPUT_INTENT.H"
 #include "CAMREL.H"
 #include "MODERN.H"
-#include "KBM.H"
 
 #include "DEMO_SEED.H"
 #include "SAVEGAME.H"
@@ -4054,16 +4053,15 @@ void DoDir(U8 numobj) {
         } else if (!DemoSlide)
             ActionNormal = FALSE;
 
+        /* Mario-style modern brain: owns loco + jump for NUM_PERSO. Skip the
+           classic Comportement action/jump switch; weapons still run below. */
+        if (numobj == NUM_PERSO AND Modern_UpdatePlayer(ptrobj)) {
+            goto modern_owned_weapons;
+        }
+
         if (numobj == NUM_PERSO) /* protection anim speciales */
         {
             switch (Comportement) {
-            case C_NORMAL:
-                /* KBM pack: Space is jump even while walking. Zone interact
-                   stays on F (I_ACTION_ALWAYS). Classic Space→ActionNormal
-                   remains for non-KBM sessions via the default case. */
-                if (!KbmPackEnabled)
-                    goto comportement_default_action;
-                /* fall through into shared jump */
             case C_SPORTIF:
             case C_SCAPH_INT_SPOR: // Scaphandre Sportif Interieur
             case C_SCAPH_EXT_SPOR: // Scaphandre Sportif Exterieur
@@ -4210,7 +4208,6 @@ void DoDir(U8 numobj) {
                 }
 
             default:
-            comportement_default_action:
                 if ((Input & I_ACTION_M)
                         AND !(ptrobj->WorkFlags & ANIM_MASTER_GRAVITY)
                             AND(ptrobj->FlagAnim != ANIM_ALL_THEN)
@@ -4221,6 +4218,7 @@ void DoDir(U8 numobj) {
                 break;
             }
 
+        modern_owned_weapons:
             // lance balle magique ou autre arme
 
             if ((Comportement != C_PROTOPACK AND Comportement != C_JETPACK)
@@ -4383,25 +4381,29 @@ void DoDir(U8 numobj) {
             return;
         }
 
-        if (Jumping
-                AND(ptrobj->GenAnim == GEN_ANIM_RIEN OR ptrobj->GenAnim == GEN_ANIM_RECEPTION OR ptrobj->WorkFlags & ANIM_MASTER_ROT)) {
-            Jumping = FALSE;
+        if (Jumping) {
+            /* Modern: never clear on ANIM_MASTER_ROT alone — SAUTE sets that
+               the same frame InitAnim runs and would cancel jump tracking. */
+            if (ptrobj->GenAnim == GEN_ANIM_RIEN OR ptrobj->GenAnim == GEN_ANIM_RECEPTION)
+                Jumping = FALSE;
+            else if (!(ModernEnabled AND numobj == NUM_PERSO)
+                         AND(ptrobj->WorkFlags & ANIM_MASTER_ROT))
+                Jumping = FALSE;
+        }
+
+        /* Modern brain already ran at the top of MOVE_MANUAL — skip tank/CamRel. */
+        if (numobj == NUM_PERSO AND Modern_OwnsLeftStick()) {
+            RestartMove(&ptrobj->BoundAngle.Move);
+            LastInput = Input;
+            LastMyJoy = I_UP;
+            LastMyFire = (Input & I_FIRE);
+            break;
         }
 
         if ((Input & I_ESQUIVE)
                 AND(Input & (I_LEFT | I_RIGHT))) {
             // Magouille pour que les esquives interrompent les armes
             Input &= ~(I_FIRE);
-        }
-
-        /* Modern third-person loco (independent camera yaw) — completely
-           bypasses tank and CamRel when enabled. */
-        if (numobj == NUM_PERSO AND Modern_TryDrive(ptrobj)) {
-            RestartMove(&ptrobj->BoundAngle.Move);
-            LastInput = Input;
-            LastMyJoy = I_UP;
-            LastMyFire = (Input & I_FIRE);
-            break;
         }
 
         /* P2 camera-relative stick: face the stick's screen-space heading and

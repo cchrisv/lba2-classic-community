@@ -97,13 +97,13 @@ void Kbm_Apply(void) {
     memcpy(DefKeys, KbmKeysModern, sizeof(T_DEF_KEY) * MAX_INPUT);
     InitInput();
 
-    /* Modern path owns look + loco. CamRel stays off. FollowCamera stays ON
-       only so the classic off-screen CameraCenter(0)/SearchCameraPos snap
-       remains gated outdoors — UpdateFollowCameraExt is skipped while
-       Modern_Active(), so FollowCam does not fight the independent yaw. */
+    /* Modern brain owns look + loco + jump. CamRel and Intent stay off —
+       Intent's Sportif desire layer is the old orchestration we are replacing.
+       FollowCamera stays ON only so the classic off-screen CameraCenter(0)
+       snap remains gated outdoors. */
     ModernEnabled = TRUE;
     CamRelEnabled = FALSE;
-    IntentLayerEnabled = TRUE;
+    IntentLayerEnabled = FALSE;
     FollowCamera = TRUE;
     FlagMouseCamera = FALSE;
     FlagMouseCameraDrag = FALSE;

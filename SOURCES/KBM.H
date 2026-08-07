@@ -8,20 +8,19 @@
 extern "C" {
 #endif
 
-/* P2 modern keyboard+mouse pack — common third-person adventure layout.
+/* P2 modern keyboard+mouse pack — Mario-style third-person adventure layout.
  *
- *   W/S      walk forward / backpedal (body facing)
- *   A/D      steer (turn body)
- *   Q/E      strafe left / right
+ *   WASD     camera-relative move; face move direction
+ *   Q/E      strafe without turning
  *   Mouse    free look (independent orbit camera)
- *   Shift    toggle run (Athletic)
+ *   Shift    hold to run (Sportif File3D sync)
  *   LMB/Alt  attack
- *   Space    jump (walk or run); talk/search stays on F
+ *   Space    jump (always)
  *   F        talk / search
  *   Tab / I  inventory
  *   H        holomap
  *
- * Off by default. `kbm 1` enables the MODERN camera+loco path and remaps
+ * Off by default. `kbm 1` enables the MODERN control brain + camera and remaps
  * keys. `kbm 0` restores classic defaults. Session-only: cfg writes use the
  * pre-pack snapshot so bindings are not rewritten on exit.
  */

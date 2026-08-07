@@ -7,16 +7,17 @@
 extern "C" {
 #endif
 
-/* Modern third-person controls + camera (P2).
+/* Mario-style modern control brain + free-look camera (P2).
  *
- * Completely owns look and locomotion when enabled — does NOT reuse FollowCam's
- * behind-hero AddBetaCam model or CamRel. Independent camera yaw/pitch drive
- * SetFollowCamera. Locomotion is body-relative with strafe:
+ * Owns player input→state→anim→facing when enabled. Does NOT reuse FollowCam's
+ * behind-hero AddBetaCam model, CamRel, Intent, or the Comportement wheel for
+ * locomotion. Engine keeps DoAnim / collision / gravity.
  *
- *   W/S  walk / backpedal along facing
- *   A/D  steer (turn facing)
- *   Q/E  strafe
+ *   WASD / left stick  camera-relative move; face move direction
+ *   Q / E              strafe without changing facing
  *   Mouse / right stick  free look
+ *   Shift              hold to run (Sportif File3D sync for scripts)
+ *   Space              jump (always)
  *
  * Off by default. `kbm 1` turns this on.
  */
@@ -44,9 +45,10 @@ void Modern_Recenter(void);
    cube change). */
 void Modern_SyncFromWorld(void);
 
-/* Drive hero from WASD / left stick in camera space. Returns TRUE if the
-   tank/CamRel MOVE_MANUAL block should be skipped. */
-S32 Modern_TryDrive(void *ptrobj);
+/* Full player brain for MOVE_MANUAL. Returns TRUE when modern owns this tick
+   (caller must skip classic jump/tank/CamRel). Always TRUE while driveable so
+   idle/jump/run never fall through to the old path. */
+S32 Modern_UpdatePlayer(void *ptrobj);
 
 #ifdef __cplusplus
 }

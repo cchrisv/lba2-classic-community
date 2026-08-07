@@ -4,6 +4,7 @@
 #include "INPUT.H"
 #include "JOYSTICK.H"
 #include "OBJECT.H"
+#include "KBM.H"
 #include "FOLLOWCAM_CFG.H"
 #include "GAMEMENU_MOUSE.H"
 #include "CONSOLE/CONSOLE.H"
@@ -17,7 +18,7 @@
 #include <SYSTEM/KEYBOARD.H>
 #include <SYSTEM/KEYBOARD_KEYS.H>
 #include <3D/GETANG2D.H>
-#include <math.h>
+#include <SDL3/SDL_keyboard.h>
 
 /* Independent look state — never written as AddBetaCam+hero.Beta. */
 S32 ModernEnabled = FALSE;
@@ -25,7 +26,7 @@ S32 ModernEnabled = FALSE;
 static S32 s_yaw = 0;   /* world heading the camera looks along (0..4095) */
 static S32 s_pitch = 200;
 static S32 s_boom = 11000;
-static S32 s_facing = 0; /* body facing steered by A/D (0..4095) */
+static S32 s_facing = 0; /* Mario facing — follows move dir (0..4095) */
 static S32 s_synced = FALSE;
 static S32 s_lastCube = -2;
 /* Dirty state for exterior AffScene: without AFF_ALL_FLIP the terrain mesh
@@ -36,10 +37,23 @@ static S32 s_prevHX = 0, s_prevHY = 0, s_prevHZ = 0;
 static S32 s_prevYaw = -1, s_prevPitch = -1, s_prevBoom = -1;
 static S32 s_eyeLift = 0;
 static S32 s_groundSettling = 0;
+static S32 s_prevJumpKey = 0;
+static S32 s_lookIdleFrames = 0;
+static S32 s_wasMoving = 0;
 
-#ifndef MODERN_TURN_SPEED
-#define MODERN_TURN_SPEED 64 /* body steer per frame while A/D held */
+/* Lakitu-style soft follow: ease yaw toward facing after look goes idle. */
+#ifndef MODERN_LOOK_IDLE_FRAMES
+#define MODERN_LOOK_IDLE_FRAMES 25
 #endif
+#ifndef MODERN_YAW_FOLLOW_DIV
+#define MODERN_YAW_FOLLOW_DIV 12
+#endif
+#ifndef MODERN_YAW_FOLLOW_MIN
+#define MODERN_YAW_FOLLOW_MIN 8
+#endif
+
+/* Iso screen-up — same constant as CamRel (LongProjectPointIso). */
+#define MODERN_ISO_FORWARD CAMREL_ISO_SCREEN_UP
 
 static void EnsureSynced(void) {
     if (NumCube != s_lastCube) {
@@ -50,11 +64,15 @@ static void EnsureSynced(void) {
         Modern_SyncFromWorld();
 }
 
-/* Iso screen-up — same constant as CamRel (LongProjectPointIso). */
-#define MODERN_ISO_FORWARD CAMREL_ISO_SCREEN_UP
-
 static S32 Wrap4096(S32 a) {
     return a & 4095;
+}
+
+static S32 AngleDiff(S32 from, S32 to) {
+    S32 d = Wrap4096(to - from);
+    if (d > 2048)
+        d -= 4096;
+    return d;
 }
 
 static S32 StickPastDeadzone(S16 *outX, S16 *outY) {
@@ -73,22 +91,112 @@ static S32 StickPastDeadzone(S16 *outX, S16 *outY) {
     return mag2 >= dz * dz;
 }
 
-static S32 EdgeBlocks(T_OBJET *ptrobj) {
+static S32 ShiftDown(void) {
+    if (CheckKey(K_SHIFT) || CheckKey(K_SHIFT_RIGHT))
+        return TRUE;
+    return (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+}
+
+/* TRUE when the modern brain may own NUM_PERSO this tick. */
+static S32 CanOwn(T_OBJET *ptrobj) {
     if (!ModernEnabled)
-        return TRUE;
+        return FALSE;
     if (CinemaMode)
-        return TRUE;
+        return FALSE;
     if (FlagClimbing || PtrZoneClimb != NULL)
-        return TRUE;
+        return FALSE;
     if (ptrobj == NULL || ptrobj->Move != MOVE_MANUAL)
-        return TRUE;
-    if (ptrobj->WorkFlags & (SKATING | FALLING | ANIM_MASTER_ROT))
-        return TRUE;
+        return FALSE;
+    if (ptrobj->WorkFlags & (SKATING | FALLING))
+        return FALSE;
+    /* Equipment / vehicles stay on classic. Locomotion modes only. */
     if (Comportement > C_DISCRET)
-        return TRUE;
+        return FALSE;
     if (ptrobj->GenAnim == GEN_ANIM_ARRIMAGE)
-        return TRUE;
-    return FALSE;
+        return FALSE;
+    return TRUE;
+}
+
+static S32 InJumpAnim(T_OBJET *ptrobj) {
+    return (Jumping & 1023)
+           OR ptrobj->GenAnim == GEN_ANIM_SAUTE
+           OR ptrobj->GenAnim == GEN_ANIM_SAUTE_GAUCHE
+           OR ptrobj->GenAnim == GEN_ANIM_SAUTE_DROIT;
+}
+
+/* File3D sync for scripts (LF_COMPORTEMENT_HERO). Not a comportement wheel. */
+static void SyncRunFile3D(S32 runHeld) {
+    if (Comportement != C_NORMAL AND Comportement != C_SPORTIF)
+        return;
+    if (runHeld AND Comportement == C_NORMAL)
+        SetComportement(C_SPORTIF);
+    else if (!runHeld AND Comportement == C_SPORTIF)
+        SetComportement(C_NORMAL);
+}
+
+static void TryJump(T_OBJET *ptrobj) {
+    S32 jumpKey = (Input & I_ACTION_M) != 0;
+    S32 jumpPressed = jumpKey && !s_prevJumpKey;
+    s_prevJumpKey = jumpKey;
+
+    if (!jumpPressed)
+        return;
+    if (Pushing OR FlagClimbing)
+        return;
+    if (ptrobj->WorkFlags & (FALLING | ANIM_MASTER_GRAVITY))
+        return;
+    if (ptrobj->FlagAnim == ANIM_ALL_THEN OR ptrobj->FlagAnim == ANIM_FINAL)
+        return;
+    if (InJumpAnim(ptrobj))
+        return;
+
+    if (ptrobj->GenAnim == GEN_ANIM_MARCHE) {
+        if (ptrobj->WorkFlags & LEFT_JUMP)
+            Jumping = DO_LEFT_JUMP;
+        else if (ptrobj->WorkFlags & RIGHT_JUMP)
+            Jumping = DO_RIGHT_JUMP;
+        else
+            Jumping = DO_NORMAL_JUMP;
+    } else {
+        Jumping = DO_NORMAL_JUMP;
+    }
+
+    switch (Jumping) {
+    case DO_LEFT_JUMP:
+        InitAnim(GEN_ANIM_SAUTE_GAUCHE, ANIM_THEN, NUM_PERSO);
+        break;
+    case DO_RIGHT_JUMP:
+        InitAnim(GEN_ANIM_SAUTE_DROIT, ANIM_THEN, NUM_PERSO);
+        break;
+    default:
+        Jumping = DO_NORMAL_JUMP;
+        InitAnim(GEN_ANIM_SAUTE, ANIM_THEN, NUM_PERSO);
+        break;
+    }
+    LastJoyFlag = FALSE;
+}
+
+/* Soft ease camera yaw toward body facing while moving and look is idle. */
+static void LakituAssist(S32 moving) {
+    S32 d, step;
+
+    if (CubeMode != CUBE_EXTERIEUR)
+        return;
+    if (!moving)
+        return;
+    if (s_lookIdleFrames < MODERN_LOOK_IDLE_FRAMES)
+        return;
+
+    d = AngleDiff(s_yaw, s_facing);
+    if (d > -MODERN_YAW_FOLLOW_MIN AND d < MODERN_YAW_FOLLOW_MIN) {
+        s_yaw = Wrap4096(s_facing);
+        return;
+    }
+    step = d / MODERN_YAW_FOLLOW_DIV;
+    if (step == 0)
+        step = (d > 0) ? MODERN_YAW_FOLLOW_MIN : -MODERN_YAW_FOLLOW_MIN;
+    s_yaw = Wrap4096(s_yaw + step);
+    s_forceApply = TRUE;
 }
 
 S32 Modern_Active(void) {
@@ -100,16 +208,14 @@ S32 Modern_Active(void) {
 }
 
 S32 Modern_OwnsLeftStick(void) {
-    return !EdgeBlocks(&ListObjet[NUM_PERSO]);
+    return CanOwn(&ListObjet[NUM_PERSO]);
 }
 
 void Modern_SyncFromWorld(void) {
     T_OBJ_3D *hero = &ListObjet[NUM_PERSO].Obj;
     s_facing = Wrap4096(hero->Beta);
-    /* Prefer current BetaCam look if it looks initialised; else face hero. */
     if (CubeMode == CUBE_EXTERIEUR) {
         s_yaw = Wrap4096(2048 - BetaCam);
-        /* If camera was never centered, fall back to hero facing. */
         if (BetaCam == (-64 * 4) || BetaCam == 0)
             s_yaw = Wrap4096(hero->Beta);
         s_pitch = AlphaCam;
@@ -128,19 +234,17 @@ void Modern_SyncFromWorld(void) {
     s_forceApply = TRUE;
     s_eyeLift = 0;
     s_groundSettling = 0;
+    s_prevJumpKey = 0;
+    s_lookIdleFrames = 0;
+    s_wasMoving = 0;
 }
 
 void Modern_Recenter(void) {
-    /* Snap free-look behind the body facing. */
     s_yaw = Wrap4096(s_facing);
     s_forceApply = TRUE;
     FirstTime = AFF_ALL_FLIP;
 }
 
-/* Same terrain awareness as UpdateFollowCameraExt: lift the eye when a hill
-   between camera and hero (or under the eye) would bury the sight line.
-   Essential right outside Twinsen's house. Always full strength — modern
-   free-look owns pitch, but an underground eye is worse than a slight re-aim. */
 static void Modern_GroundClear(T_OBJ_3D *hero) {
     S32 hx, hy, hz, ex, ey, ez, targetEyeY, targetLift, d, effLift;
     static const S32 marchFrac[] = {40, 55, 70, 85, 100};
@@ -217,7 +321,6 @@ void Modern_UpdateLook(void) {
         return;
     EnsureSynced();
 
-    /* Free-look capture (same gates as the old mouse path). */
     if (MenuMouse_GetRefCount() == 0 && !Console_IsOpen())
         wantRelative = 1;
     if (wantRelative != prevRelative) {
@@ -237,7 +340,6 @@ void Modern_UpdateLook(void) {
         dy = rawY * MouseCameraSensY / MouseCameraDivisor;
         if (MouseCameraInvertY)
             dy = -dy;
-        /* Mouse right → turn look right → decrease yaw (+beta is left). */
         dYaw -= dx;
         dPitch += dy;
 
@@ -294,6 +396,9 @@ void Modern_UpdateLook(void) {
         if (s_pitch > FOLLOW_CAM_ALPHA_MAX)
             s_pitch = FOLLOW_CAM_ALPHA_MAX;
         FirstTime = AFF_ALL_FLIP;
+        s_lookIdleFrames = 0;
+    } else if (s_lookIdleFrames < 100000) {
+        s_lookIdleFrames++;
     }
 }
 
@@ -317,8 +422,6 @@ void Modern_ApplyCamera(void) {
         return;
     s_forceApply = FALSE;
 
-    /* Look-at: hero, with a short lean along look yaw so framing matches the
-       old DISTANCE_VISEE feel without coupling yaw to hero.Beta. */
     Rotate(0, DISTANCE_VISEE / 2, s_yaw);
     VueOffsetX = hero->X + X0;
     VueOffsetY = hero->Y;
@@ -331,16 +434,12 @@ void Modern_ApplyCamera(void) {
     BetaCam = Wrap4096(2048 - s_yaw);
     GammaCam = DEFAULT_GAMMA_CAM;
     VueDistance = s_boom;
-    /* Keep legacy globals coherent so nothing else snaps them. */
     AddBetaCam = Wrap4096(s_yaw - hero->Beta);
     FollowCamBaseDist = s_boom;
 
     CameraCenter(3);
     Modern_GroundClear(hero);
 
-    /* Exterior terrain only rebuilds on AFF_ALL_FLIP. FollowCam always set this
-       when dirty; skipping it is what buried Twinsen the moment the house exit
-       cube loaded and modern moved the eye. */
     FirstTime = AFF_ALL_FLIP;
 
     s_prevHX = hero->X;
@@ -351,28 +450,43 @@ void Modern_ApplyCamera(void) {
     s_prevBoom = s_boom;
 }
 
-S32 Modern_TryDrive(void *p) {
+S32 Modern_UpdatePlayer(void *p) {
     T_OBJET *ptrobj = (T_OBJET *)p;
     S16 lx = 0, ly = 0;
     S32 fromStick;
     S32 wantFwd, wantBack, wantLeft, wantRight;
     S32 strafeL, strafeR;
-    S32 steering;
-    S32 moving;
-    S32 allowWalk;
+    S32 camMove;
     S32 mx, mz;
-    S32 hasMove;
+    S32 moveYaw;
+    S32 attacking;
 
-    if (EdgeBlocks(ptrobj))
+    if (!CanOwn(ptrobj))
         return FALSE;
     EnsureSynced();
 
-    /* Keyboard layout (KBM pack):
-         W/S  — walk forward / backpedal along body facing
-         A/D  — steer (turn body)
-         Q/E  — strafe left / right
-       Left stick: Y = forward/back, X = steer (same model). Camera is mouse /
-       right stick only — movement is NOT camera-relative WASD. */
+    /* Hold Shift → Sportif File3D (run anims). Scripts still see Comportement. */
+    SyncRunFile3D(ShiftDown());
+
+    TryJump(ptrobj);
+
+    /* Uninterruptible / mid-jump: keep ownership, do not overwrite anims. */
+    if (ptrobj->FlagAnim == ANIM_ALL_THEN OR ptrobj->FlagAnim == ANIM_FINAL) {
+        LastJoyFlag = FALSE;
+        return TRUE;
+    }
+    if (InJumpAnim(ptrobj)) {
+        LastJoyFlag = FALSE;
+        return TRUE;
+    }
+
+    /* Attack holds body — don't fight weapon anims with MARCHE. */
+    attacking = (Input & I_THROW) != 0;
+    if (attacking AND(PtrComportement->Flags & CF_WEAPON)) {
+        LastJoyFlag = TRUE;
+        return TRUE;
+    }
+
     wantFwd = (Input & I_UP) != 0;
     wantBack = (Input & I_DOWN) != 0;
     wantLeft = (Input & I_LEFT) != 0;
@@ -382,23 +496,16 @@ S32 Modern_TryDrive(void *p) {
 
     fromStick = StickPastDeadzone(&lx, &ly);
     if (fromStick) {
-        /* Stick overrides digital steer/forward when deflected on that axis. */
+        /* Stick is camera-relative (Mario): X = strafe-on-screen, Y = forward. */
+        wantLeft = wantRight = wantFwd = wantBack = 0;
         if (lx < -JoystickDeadzone / 2)
             wantLeft = 1;
         else if (lx > JoystickDeadzone / 2)
             wantRight = 1;
-        else {
-            wantLeft = 0;
-            wantRight = 0;
-        }
-        if (ly < -JoystickDeadzone / 2) /* SDL Y+ down → up is forward */
+        if (ly < -JoystickDeadzone / 2)
             wantFwd = 1;
         else if (ly > JoystickDeadzone / 2)
             wantBack = 1;
-        else {
-            wantFwd = 0;
-            wantBack = 0;
-        }
     }
 
     if (wantFwd && wantBack) {
@@ -414,82 +521,82 @@ S32 Modern_TryDrive(void *p) {
         strafeR = 0;
     }
 
-    steering = wantLeft || wantRight;
-    moving = wantFwd || wantBack || strafeL || strafeR;
-    if (!steering && !moving)
-        return FALSE;
+    /* Indoors: camera yaw is iso screen-up. Outdoors: free-look s_yaw. */
+    moveYaw = (CubeMode == CUBE_EXTERIEUR) ? s_yaw : MODERN_ISO_FORWARD;
 
-    if (Jumping & 1023) {
-        LastJoyFlag = FALSE;
+    mx = 0;
+    mz = 0;
+    camMove = 0;
+
+    /* WASD / stick → camera-relative vector; face that direction (Mario). */
+    if (wantFwd) {
+        Rotate(0, 1024, moveYaw);
+        mx += X0;
+        mz += Z0;
+        camMove = 1;
+    }
+    if (wantBack) {
+        Rotate(0, 1024, Wrap4096(moveYaw + 2048));
+        mx += X0;
+        mz += Z0;
+        camMove = 1;
+    }
+    if (wantLeft) {
+        Rotate(0, 1024, Wrap4096(moveYaw + 1024));
+        mx += X0;
+        mz += Z0;
+        camMove = 1;
+    }
+    if (wantRight) {
+        Rotate(0, 1024, Wrap4096(moveYaw - 1024));
+        mx += X0;
+        mz += Z0;
+        camMove = 1;
+    }
+
+    if (camMove) {
+        s_facing = GetAngle2D(0, 0, mx, mz) & 4095;
+        ptrobj->Obj.Beta = s_facing;
+
+        if (Pushing)
+            InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
+        else if (Input & I_ESQUIVE) {
+            if (ptrobj->FlagAnim != ANIM_ALL_THEN)
+                InitAnim(GEN_ANIM_ESQUIVE_AVANT, ANIM_ALL_THEN, NUM_PERSO);
+        } else
+            InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
+
+        LakituAssist(TRUE);
+        s_wasMoving = 1;
+        LastJoyFlag = TRUE;
         return TRUE;
     }
 
-    /* Steer body facing. */
-    if (wantLeft)
-        s_facing = Wrap4096(s_facing + MODERN_TURN_SPEED);
-    if (wantRight)
-        s_facing = Wrap4096(s_facing - MODERN_TURN_SPEED);
-
-    allowWalk = (!(Input & I_FIRE) || ActionNormal);
-
-    if (moving && allowWalk) {
-        /* Compose a ground move vector from forward/back + strafe, relative to
-           body facing (not the camera). */
-        mx = 0;
-        mz = 0;
-        hasMove = 0;
-        if (wantFwd) {
-            Rotate(0, 1024, s_facing);
-            mx += X0;
-            mz += Z0;
-            hasMove = 1;
-        }
-        if (wantBack && !wantFwd) {
-            /* Pure back: face body forward and play RECULE. */
-            ptrobj->Obj.Beta = s_facing;
-            if (Pushing)
-                InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
-            else if (Input & I_ESQUIVE) {
-                if (ptrobj->FlagAnim != ANIM_ALL_THEN)
-                    InitAnim(GEN_ANIM_ESQUIVE_ARRIERE, ANIM_ALL_THEN, NUM_PERSO);
-            } else
-                InitAnim(GEN_ANIM_RECULE, ANIM_REPEAT, NUM_PERSO);
-            LastJoyFlag = TRUE;
-            return TRUE;
-        }
-        if (strafeL) {
-            Rotate(0, 1024, Wrap4096(s_facing + 1024));
-            mx += X0;
-            mz += Z0;
-            hasMove = 1;
-        }
-        if (strafeR) {
-            Rotate(0, 1024, Wrap4096(s_facing - 1024));
-            mx += X0;
-            mz += Z0;
-            hasMove = 1;
-        }
-
-        if (hasMove) {
-            ptrobj->Obj.Beta = GetAngle2D(0, 0, mx, mz) & 4095;
-            if (Pushing)
-                InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
-            else if (Input & I_ESQUIVE) {
-                if (ptrobj->FlagAnim != ANIM_ALL_THEN)
-                    InitAnim(GEN_ANIM_ESQUIVE_AVANT, ANIM_ALL_THEN, NUM_PERSO);
-            } else
-                InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
-            LastJoyFlag = TRUE;
-            return TRUE;
-        }
+    /* Q/E body strafe: move sideways, keep s_facing. Engine walks along Beta,
+       so aim Beta at strafe heading for displacement only. */
+    if (strafeL OR strafeR) {
+        S32 strafeYaw = strafeL ? Wrap4096(s_facing + 1024)
+                                : Wrap4096(s_facing - 1024);
+        ptrobj->Obj.Beta = strafeYaw;
+        if (Pushing)
+            InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
+        else
+            InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
+        s_wasMoving = 1;
+        LastJoyFlag = TRUE;
+        return TRUE;
     }
 
-    /* Steer only — turn-in-place anims, body facing already updated. */
+    /* Idle — restore facing after strafe, stop walk loop. */
     ptrobj->Obj.Beta = s_facing;
-    if (wantLeft)
-        InitAnim(GEN_ANIM_GAUCHE, ANIM_REPEAT, NUM_PERSO);
-    else if (wantRight)
-        InitAnim(GEN_ANIM_DROITE, ANIM_REPEAT, NUM_PERSO);
-    LastJoyFlag = TRUE;
+    if (s_wasMoving
+            OR ptrobj->GenAnim == GEN_ANIM_MARCHE
+            OR ptrobj->GenAnim == GEN_ANIM_RECULE
+            OR ptrobj->GenAnim == GEN_ANIM_GAUCHE
+            OR ptrobj->GenAnim == GEN_ANIM_DROITE) {
+        InitAnim(GEN_ANIM_RIEN, ANIM_REPEAT, NUM_PERSO);
+    }
+    s_wasMoving = 0;
+    LastJoyFlag = FALSE;
     return TRUE;
 }

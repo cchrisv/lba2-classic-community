@@ -66,26 +66,28 @@ meaningful while it is tuned.
 
 ### Modern keyboard + mouse pack (`kbm 1`)
 
-Enables the **MODERN** camera + locomotion path ([SOURCES/MODERN.CPP](../SOURCES/MODERN.CPP))
-— a from-scratch third-person implementation that does **not** reuse FollowCam’s
-behind-hero `AddBetaCam` model or CamRel. Mouse free-look is independent;
-movement is body-relative with strafe (W/S move, A/D steer, Q/E strafe).
+Enables the **MODERN** Mario-style control brain + camera
+([SOURCES/MODERN.CPP](../SOURCES/MODERN.CPP)). This is a real player brain
+(input→state→anim→facing), not Intent / Comportement-wheel / `I_FIRE`
+orchestration. Mouse free-look is independent; movement is **camera-relative
+face-and-run** with optional strafe. Engine keeps DoAnim / collision / gravity.
+`SetComportement(Normal/Sportif)` is used only as File3D sync so scripts still
+see a coherent `Comportement`.
 
 | Input | Action |
 |-------|--------|
-| W / S | Walk forward / backpedal |
-| A / D | Steer (turn) |
-| Q / E | Strafe left / right |
+| W / A / S / D | Camera-relative move; face move direction |
+| Q / E | Strafe left / right (facing unchanged) |
 | Mouse / trackpad | Free look (orbit + tilt) |
-| Shift | Toggle run (Athletic on/off) |
+| Shift | Hold to run |
 | LMB or Alt | Attack |
-| Space | Jump (walk or run) |
+| Space | Jump (always) |
 | F | Talk / search |
 | Tab or I | Inventory |
 | H | Holomap |
 
-`modern 1` enables the path without remapping keys. `kbm 0` restores the
-previous keys and flags.
+`modern 1` enables the brain without remapping keys. `kbm 0` restores the
+previous keys and flags. Intent stays **off** under `kbm 1`.
 
 ### Gamepad right stick
 

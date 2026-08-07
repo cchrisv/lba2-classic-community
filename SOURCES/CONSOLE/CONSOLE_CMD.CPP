@@ -1835,7 +1835,7 @@ static void cmd_camrel(int argc, const char *argv[]) {
     }
 }
 
-/* Modern keyboard+mouse pack: enables MODERN camera+loco + WASD bindings. */
+/* Modern keyboard+mouse pack: Mario-style brain + remaps. Intent stays off. */
 static void cmd_kbm(int argc, const char *argv[]) {
     if (argc >= 2) {
         if (strcmp(argv[1], "0") && strcmp(argv[1], "1")) {
@@ -2273,14 +2273,14 @@ void Console_RegisterAll(void) {
     Console_RegisterCommandEx("kbm", cmd_kbm,
                               "Modern keyboard+mouse control pack (off by default)",
                               "kbm [0|1]",
-                              "Enables MODERN controls: W/S move, A/D steer, Q/E strafe, free "
-                              "mouse look, Shift=run, LMB/Alt=attack, F=talk, Tab=inventory. "
-                              "'kbm 0' restores classic keys.");
+                              "Mario-style brain: WASD camera-relative face-and-run, Q/E strafe, "
+                              "free mouse look, Shift=run, Space=jump, LMB/Alt=attack, F=talk. "
+                              "Intent off. 'kbm 0' restores classic keys.");
     Console_RegisterCommandEx("modern", cmd_modern,
-                              "Modern third-person camera+loco (off by default)",
+                              "Modern third-person control brain (off by default)",
                               "modern [0|1]",
-                              "Independent free-look camera; W/S move, A/D steer, Q/E strafe. "
-                              "Preferred via 'kbm 1'. Does not reuse FollowCam or CamRel.");
+                              "Independent free-look camera + Mario-style loco brain. "
+                              "Preferred via 'kbm 1'. Does not reuse FollowCam, CamRel, or Intent.");
     Console_RegisterCommandEx("weapon", cmd_weapon, "Read/set hero active weapon",
                               "weapon [n]", "Sets the Weapon global (1=magic ball). Ammo/inventory may need vargame.");
     Console_RegisterCommandEx("varcube", cmd_varcube, "Read/set a scene (cube) Life variable",
