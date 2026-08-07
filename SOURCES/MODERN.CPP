@@ -11,6 +11,7 @@
 #include "CAMREL.H" /* CAMREL_ISO_SCREEN_UP */
 #include "EXTRA.H"
 #include "AMBIANCE.H"
+#include "MESSAGE.H" /* FlagAnimWhoSpeak — dialogue modal */
 
 #include "3DEXT/VAR_EXT.H"
 #include "3DEXT/EXTERN.H"
@@ -45,6 +46,8 @@ static S32 s_prevJumpKey = 0;
 static S32 s_prevDiveKey = 0;
 static S32 s_lookIdleFrames = 0;
 static S32 s_wasMoving = 0;
+static S32 s_wasOwnable = 0;
+static S32 s_lookRelative = 0;
 
 /* ---- Odyssey velocity layer ------------------------------------------- */
 static S32 s_motionActive = 0;
@@ -249,6 +252,10 @@ static S32 CanOwn(T_OBJET *ptrobj) {
         return FALSE;
     if (CinemaMode)
         return FALSE;
+    /* Dialogue / WhoSpeak modal: Space advances the line (I_ACTION). Must not
+       own loco or treat Space as jump — that was crashing mid-Zoe talk. */
+    if (FlagAnimWhoSpeak)
+        return FALSE;
     if (FlagClimbing || PtrZoneClimb != NULL)
         return FALSE;
     if (ptrobj == NULL || ptrobj->Move != MOVE_MANUAL)
@@ -388,11 +395,23 @@ static void StartDive(T_OBJET *ptrobj) {
 
 static void TryJumpAndDive(T_OBJET *ptrobj) {
     S32 jumpKey = (Input & I_ACTION_M) != 0;
-    S32 jumpPressed = jumpKey && !s_prevJumpKey;
+    S32 jumpPressed;
     S32 diveKey = CtrlDown();
     S32 divePressed = diveKey && !s_prevDiveKey;
     S32 canJump;
 
+    /* After a dialogue modal, Space is often still down (player was skipping
+       lines). Sync the edge latch so we don't fire a jump the first frame
+       ownership returns — that InitAnim(SAUTE) during Dial teardown crashed. */
+    if (FlagAnimWhoSpeak) {
+        s_prevJumpKey = jumpKey ? 1 : 0;
+        s_prevDiveKey = diveKey ? 1 : 0;
+        s_jumpBuf = 0;
+        s_jumpHeld = 0;
+        return;
+    }
+
+    jumpPressed = jumpKey && !s_prevJumpKey;
     s_prevJumpKey = jumpKey;
     s_prevDiveKey = diveKey;
     s_jumpHeld = jumpKey;
@@ -568,6 +587,8 @@ S32 Modern_Active(void) {
         return FALSE;
     if (CinemaMode || CameraZone)
         return FALSE;
+    if (FlagAnimWhoSpeak)
+        return FALSE;
     return TRUE;
 }
 
@@ -576,7 +597,7 @@ S32 Modern_OwnsLeftStick(void) {
 }
 
 S32 Modern_OwnsMotion(void) {
-    return ModernEnabled AND s_motionActive AND !CinemaMode;
+    return ModernEnabled AND s_motionActive AND !CinemaMode AND !FlagAnimWhoSpeak;
 }
 
 S32 Modern_OwnsAir(void) {
@@ -738,12 +759,30 @@ void Modern_SyncFromWorld(void) {
     s_camDip = 0;
     s_motionActive = 0;
     s_wantLandCut = 0;
+    s_wasOwnable = 0;
+    s_lookRelative = 0;
 }
 
 void Modern_Recenter(void) {
     s_yaw = Wrap4096(s_facing);
     s_forceApply = TRUE;
     FirstTime = AFF_ALL_FLIP;
+}
+
+void Modern_OnDialogueBegin(void) {
+    /* Dial() nests inside MainLoop — UpdateLook/UpdatePlayer won't run until
+       the modal returns. Release relative mouse now, and latch Space so the
+       first owned frame after ClearWhoSpeak doesn't edge-trigger a jump. */
+    if (s_lookRelative) {
+        SetWindowRelativeMouse(false);
+        s_lookRelative = 0;
+    }
+    s_prevJumpKey = 1; /* eat next Space edge even if key is still down */
+    s_prevDiveKey = 1;
+    s_jumpBuf = 0;
+    s_jumpHeld = 0;
+    s_motionActive = 0;
+    s_wasOwnable = 0;
 }
 
 static void Modern_GroundClear(T_OBJ_3D *hero) {
@@ -813,20 +852,29 @@ void Modern_UpdateLook(void) {
     S32 rawX, rawY, dx, dy, wy;
     S16 rsx = 0, rsy = 0;
     S32 dYaw = 0, dPitch = 0;
-    static S32 prevRelative = 0;
     S32 wantRelative = 0;
 
-    if (!Modern_Active())
+    if (FlagAnimWhoSpeak) {
+        Modern_OnDialogueBegin();
         return;
+    }
+
+    if (!Modern_Active()) {
+        if (s_lookRelative) {
+            SetWindowRelativeMouse(false);
+            s_lookRelative = 0;
+        }
+        return;
+    }
     if (CubeMode != CUBE_EXTERIEUR)
         return;
     EnsureSynced();
 
     if (MenuMouse_GetRefCount() == 0 && !Console_IsOpen())
         wantRelative = 1;
-    if (wantRelative != prevRelative) {
+    if (wantRelative != s_lookRelative) {
         SetWindowRelativeMouse(wantRelative ? true : false);
-        prevRelative = wantRelative;
+        s_lookRelative = wantRelative;
     }
 
     if (wantRelative) {
@@ -856,9 +904,6 @@ void Modern_UpdateLook(void) {
         }
         if (Click & 4)
             Modern_Recenter();
-    } else if (prevRelative) {
-        SetWindowRelativeMouse(false);
-        prevRelative = 0;
     }
 
     if (JoystickIsPresent()) {
@@ -952,45 +997,56 @@ void Modern_ApplyCamera(void) {
         s_forceApply = TRUE;
     }
 
-    dirty = s_forceApply
-            OR hero->X != s_prevHX OR hero->Y != s_prevHY OR hero->Z != s_prevHZ
-            OR s_yaw != s_prevYaw OR s_pitch != s_prevPitch OR s_boom != s_prevBoom
-            OR s_groundSettling OR s_camDip > 0;
-    if (!dirty)
-        return;
-    s_forceApply = FALSE;
+    {
+        S32 forceFlip = s_forceApply;
+        S32 orbitChanged;
 
-    tx = s_camLagX;
-    ty = s_camLagY;
-    tz = s_camLagZ;
-    viewY = ty;
+        dirty = s_forceApply
+                OR hero->X != s_prevHX OR hero->Y != s_prevHY OR hero->Z != s_prevHZ
+                OR s_yaw != s_prevYaw OR s_pitch != s_prevPitch OR s_boom != s_prevBoom
+                OR s_groundSettling OR s_camDip > 0;
+        if (!dirty)
+            return;
+        s_forceApply = FALSE;
 
-    Rotate(0, DISTANCE_VISEE / 2, s_yaw);
-    VueOffsetX = tx + X0;
-    VueOffsetY = viewY;
-    VueOffsetZ = tz + Z0;
-    StartXCube = VueOffsetX / SIZE_BRICK_XZ;
-    StartYCube = VueOffsetY / SIZE_BRICK_Y;
-    StartZCube = VueOffsetZ / SIZE_BRICK_XZ;
+        orbitChanged = (s_yaw != s_prevYaw) OR(s_pitch != s_prevPitch)
+                       OR(Abs32(s_boom - s_prevBoom) > 64);
 
-    AlphaCam = s_pitch + dipPitch;
-    BetaCam = Wrap4096(2048 - s_yaw);
-    GammaCam = DEFAULT_GAMMA_CAM;
-    VueDistance = s_boom;
-    AddBetaCam = Wrap4096(s_yaw - hero->Beta);
-    FollowCamBaseDist = s_boomBase;
+        tx = s_camLagX;
+        ty = s_camLagY;
+        tz = s_camLagZ;
+        viewY = ty;
 
-    CameraCenter(3);
-    Modern_GroundClear(hero);
+        Rotate(0, DISTANCE_VISEE / 2, s_yaw);
+        VueOffsetX = tx + X0;
+        VueOffsetY = viewY;
+        VueOffsetZ = tz + Z0;
+        StartXCube = VueOffsetX / SIZE_BRICK_XZ;
+        StartYCube = VueOffsetY / SIZE_BRICK_Y;
+        StartZCube = VueOffsetZ / SIZE_BRICK_XZ;
 
-    FirstTime = AFF_ALL_FLIP;
+        AlphaCam = s_pitch + dipPitch;
+        BetaCam = Wrap4096(2048 - s_yaw);
+        GammaCam = DEFAULT_GAMMA_CAM;
+        VueDistance = s_boom;
+        AddBetaCam = Wrap4096(s_yaw - hero->Beta);
+        FollowCamBaseDist = s_boomBase;
 
-    s_prevHX = hero->X;
-    s_prevHY = hero->Y;
-    s_prevHZ = hero->Z;
-    s_prevYaw = s_yaw;
-    s_prevPitch = s_pitch;
-    s_prevBoom = s_boom;
+        CameraCenter(3);
+        Modern_GroundClear(hero);
+
+        /* Full terrain flip only on orbit/zoom/force — not every walk frame.
+           Sticky AFF_ALL_FLIP into Dial/SpeakAnimation was crash-prone. */
+        if (forceFlip OR orbitChanged)
+            FirstTime = AFF_ALL_FLIP;
+
+        s_prevHX = hero->X;
+        s_prevHY = hero->Y;
+        s_prevHZ = hero->Z;
+        s_prevYaw = s_yaw;
+        s_prevPitch = s_pitch;
+        s_prevBoom = s_boom;
+    }
 }
 
 S32 Modern_UpdatePlayer(void *p) {
@@ -1010,8 +1066,20 @@ S32 Modern_UpdatePlayer(void *p) {
     float deg;
 
     if (!CanOwn(ptrobj)) {
+        /* Keep Space edge latched while we can't own (dialogue just ended
+           with Space still held, cinema, etc.). */
+        s_prevJumpKey = ((Input & I_ACTION_M) != 0) ? 1 : 0;
+        s_jumpBuf = 0;
         s_motionActive = 0;
+        s_wasOwnable = 0;
         return FALSE;
+    }
+    if (!s_wasOwnable) {
+        /* First owned frame after a modal — never edge-jump on the same
+           Space the player used to skip dialogue. */
+        s_prevJumpKey = ((Input & I_ACTION_M) != 0) ? 1 : 0;
+        s_jumpBuf = 0;
+        s_wasOwnable = 1;
     }
     EnsureSynced();
     s_motionActive = 1;

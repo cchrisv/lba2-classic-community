@@ -76,6 +76,10 @@ void Modern_Recenter(void);
    cube change). */
 void Modern_SyncFromWorld(void);
 
+/* Call when a dialogue / WhoSpeak modal opens — releases mouse grab and
+   clears jump edge so Space skip-lines can't fire a jump on modal exit. */
+void Modern_OnDialogueBegin(void);
+
 /* Full player brain for MOVE_MANUAL. Returns TRUE when modern owns this tick
    (caller must skip classic jump/tank/CamRel). Always TRUE while driveable so
    idle/jump/run never fall through to the old path. */
