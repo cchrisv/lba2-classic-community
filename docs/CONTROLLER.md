@@ -48,12 +48,15 @@ recenters behind the hero. Tunables in `lba2.cfg`:
 
 ### Gamepad left stick — camera-relative locomotion (P2, off by default)
 
-When `camrel 1` is set, exterior scenes drive the hero from camera-relative
-heading ([SOURCES/CAMREL.CPP](../SOURCES/CAMREL.CPP)): stick axes when live,
-otherwise keyboard/D-pad `I_JOY` bits mapped to the same degrees. The hero turns
+When `camrel 1` is set, scenes drive the hero from camera-relative heading
+([SOURCES/CAMREL.CPP](../SOURCES/CAMREL.CPP)): keyboard/D-pad `I_JOY` when held
+(keyboard wins over stick drift), otherwise live stick axes. The hero turns
 toward that heading with the tight ManualCamera orbit lerp and walks forward.
-Hero turns also nudge `AddBetaCam` so FollowCam's world yaw stays put — without
-that, A/D orbit the camera and screen-forward drifts (reads as tank controls).
+- **Exteriors (3D):** forward = follow-cam orbit yaw (`AddBetaCam + hero.Beta`)
+  or `2048 - BetaCam` for fixed/zone cameras. Hero turns nudge `AddBetaCam` so
+  the world yaw stays put — without that, A/D orbit the camera.
+- **Interiors (iso):** forward is the fixed screen-up diagonal `2560`
+  (`LongProjectPointIso`); `BetaCam` is not the view indoors.
 Pure keyboard/D-pad S faces the camera and backpedals (`GEN_ANIM_RECULE`).
 Climbing, vehicles, interiors (unless `kbm 1`), cinema, equipment modes
 (jetpack / protopack / …) and jetpack hover (`ARRIMAGE`) release the stick

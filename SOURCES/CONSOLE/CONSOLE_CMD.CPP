@@ -1822,8 +1822,16 @@ static void cmd_camrel(int argc, const char *argv[]) {
         }
         CamRelEnabled = (argv[1][0] == '1');
     }
-    Console_Print("camrel = %d (owns_stick=%d)",
-                  (int)CamRelEnabled, (int)CamRel_OwnsLeftStick());
+    {
+        S32 isIso = (CubeMode != CUBE_EXTERIEUR);
+        S32 viewFwd = CamRel_ViewForward(BetaCam, isIso);
+        if (!isIso && FollowCamera && !CameraZone)
+            viewFwd = (AddBetaCam + ListObjet[NUM_PERSO].Obj.Beta) & 4095;
+        Console_Print("camrel = %d (owns=%d %s view_fwd=%d betaCam=%d addBeta=%d)",
+                      (int)CamRelEnabled, (int)CamRel_OwnsLeftStick(),
+                      isIso ? "iso" : "3d", (int)viewFwd, (int)BetaCam,
+                      (int)AddBetaCam);
+    }
 }
 
 /* Modern keyboard+mouse pack: WASD cam-rel, free mouse look, Shift=run, LMB

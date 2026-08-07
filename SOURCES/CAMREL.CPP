@@ -25,6 +25,12 @@ S32 CamRel_CameraForward(S32 betaCam) {
     return (2048 - (betaCam & 4095)) & 4095;
 }
 
+S32 CamRel_ViewForward(S32 betaCam, S32 isIso) {
+    if (isIso)
+        return CAMREL_ISO_SCREEN_UP;
+    return CamRel_CameraForward(betaCam);
+}
+
 S32 CamRel_StickDegreesToOffset(float deg) {
     /* Screen-up (90°) → offset 0.
        Engine ground truth: ManualRealAngle maps I_LEFT → +Beta and I_RIGHT →
@@ -201,20 +207,32 @@ S32 CamRel_TryDrive(void *p) {
     if (EdgeModeBlocks(ptrobj))
         return FALSE;
 
+    /* Keyboard wins over stick: a connected pad with stick drift past the
+       deadzone used to steal the path with atan2(noise) and ignore WASD. */
+    keyDeg = CamRel_KeyboardDegrees(Input & (I_UP | I_DOWN | I_LEFT | I_RIGHT));
     fromStick = StickPastDeadzone(&lx, &ly);
-    if (fromStick) {
+    if (keyDeg >= 0) {
+        deg = (float)keyDeg;
+        fromStick = FALSE;
+    } else if (fromStick) {
         /* atan2(-y, x): 0° = east, 90° = north. Same convention as
            ApplyStickDirection (JOYSTICK.CPP). */
         deg = atan2f((float)-ly, (float)lx) * (180.0f / (float)M_PI);
     } else {
-        /* Keyboard / D-pad: same heading math, bits → degrees. */
-        keyDeg = CamRel_KeyboardDegrees(Input & (I_UP | I_DOWN | I_LEFT | I_RIGHT));
-        if (keyDeg < 0)
-            return FALSE;
-        deg = (float)keyDeg;
+        return FALSE;
     }
 
-    camForward = CamRel_CameraForward(BetaCam);
+    /* Iso interiors: BetaCam is not the view (SetAngleCamera zeroes it for
+       TYPE_ISO). Use CubeMode — TypeProj flips during inventory/holomap UI.
+       Free-look follow outdoors: AddBetaCam+hero is the orbit yaw the follow
+       cam aims at (tracks mouse immediately). Fixed/zone cameras use BetaCam. */
+    if (CubeMode != CUBE_EXTERIEUR) {
+        camForward = CamRel_ViewForward(BetaCam, TRUE);
+    } else if (FollowCamera && !CameraZone) {
+        camForward = (AddBetaCam + ptrobj->Obj.Beta) & 4095;
+    } else {
+        camForward = CamRel_ViewForward(BetaCam, FALSE);
+    }
 
     /* Pure keyboard/D-pad S: face the camera and backpedal. Facing 180° and
        MARCHE-toward-camera is the old tank "turn and run" feel and reads as

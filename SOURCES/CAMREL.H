@@ -44,8 +44,16 @@ S32 CamRel_TryDrive(void *ptrobj);
    when no direction / opposing keys cancel. */
 S32 CamRel_KeyboardDegrees(U32 joyBits);
 
-/* Screen-forward world heading from the current camera yaw. */
+/* Screen-forward world heading from the current camera yaw (3D / exterior). */
 S32 CamRel_CameraForward(S32 betaCam);
+
+/* Iso interiors ignore BetaCam (SetAngleCamera zeroes it). Screen-up is the
+   world (-X,-Z) diagonal — LongProjectPointIso: Yp grows with (X+Z). */
+#define CAMREL_ISO_SCREEN_UP 2560
+
+/* View-forward for locomotion: iso → CAMREL_ISO_SCREEN_UP; 3D → camera yaw.
+   isIso non-zero selects the iso axis (host-tested). */
+S32 CamRel_ViewForward(S32 betaCam, S32 isIso);
 
 /* Stick degrees (atan2 convention: 0=east, 90=north/screen-up) → offset from
    screen-north in engine units, wrapped to 0..4095. Sign matches

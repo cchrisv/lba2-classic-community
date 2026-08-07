@@ -27,6 +27,21 @@ static void test_camera_forward(void) {
     EXPECT_EQ(CamRel_CameraForward(4096 + 2048), 0);
 }
 
+static void test_view_forward_iso_vs_3d(void) {
+    /* Iso screen-up is the fixed (-X,-Z) diagonal from LongProjectPointIso. */
+    EXPECT_EQ(CamRel_ViewForward(2048, TRUE), CAMREL_ISO_SCREEN_UP);
+    EXPECT_EQ(CamRel_ViewForward(0, TRUE), CAMREL_ISO_SCREEN_UP);
+    EXPECT_EQ(CAMREL_ISO_SCREEN_UP, 2560);
+    /* 3D still follows BetaCam. */
+    EXPECT_EQ(CamRel_ViewForward(2048, FALSE), 0);
+    EXPECT_EQ(CamRel_ViewForward(1024, FALSE), 1024);
+    /* Iso W/A/D/S land on the screen axes via the same offset math. */
+    EXPECT_EQ(CamRel_TargetBeta(CAMREL_ISO_SCREEN_UP, 90.0f), 2560);  /* W */
+    EXPECT_EQ(CamRel_TargetBeta(CAMREL_ISO_SCREEN_UP, 180.0f), 3584); /* A */
+    EXPECT_EQ(CamRel_TargetBeta(CAMREL_ISO_SCREEN_UP, 0.0f), 1536);   /* D */
+    EXPECT_EQ(CamRel_TargetBeta(CAMREL_ISO_SCREEN_UP, 270.0f), 512);  /* S */
+}
+
 static void test_stick_offset_matches_tank_turn(void) {
     /* Engine ground truth (ManualRealAngle): I_LEFT → +Beta, I_RIGHT → −Beta.
        Digitiser: stick-left → I_LEFT, stick-right → I_RIGHT.
@@ -82,6 +97,7 @@ static void test_lerp_settles(void) {
 
 int main(void) {
     test_camera_forward();
+    test_view_forward_iso_vs_3d();
     test_stick_offset_matches_tank_turn();
     test_target_chirality();
     test_keyboard_degrees();
