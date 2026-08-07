@@ -66,23 +66,26 @@ meaningful while it is tuned.
 
 ### Modern keyboard + mouse pack (`kbm 1`)
 
-Enables the **MODERN** Mario-style control brain + camera
-([SOURCES/MODERN.CPP](../SOURCES/MODERN.CPP)). Input→anim→facing ownership for
-`MOVE_MANUAL`; the engine keeps classic `DoAnim` / collision / gravity (no
-modern velocity override). Mouse free-look is independent outdoors; movement is
-**camera-relative face-and-run** with optional Q/E strafe. Dialogue
-(`FlagAnimWhoSpeak`) releases ownership so Space advances lines instead of
-jumping. `SetComportement(Normal/Sportif)` is used only as File3D sync so
-scripts still see a coherent `Comportement`.
+Enables the **MODERN** Odyssey-feel control brain + camera
+([SOURCES/MODERN.CPP](../SOURCES/MODERN.CPP)). This is a real velocity-based
+player brain (input→momentum→anim→facing), not Intent / Comportement-wheel /
+`I_FIRE` orchestration. The engine collision pipeline still resolves proposed
+positions; modern feeds `Nxw/Nyw/Nzw` each tick and scales anim playback so
+stride matches speed. Mouse free-look is independent; movement is
+**camera-relative face-and-run** with optional strafe, coyote time, jump
+buffering, variable jump height, dive, procedural lean, and landing dust.
+`SetComportement(Normal/Sportif)` is used only as File3D sync so scripts still
+see a coherent `Comportement`.
 
 | Input | Action |
 |-------|--------|
-| W / A / S / D | Camera-relative move; face move direction |
+| W / A / S / D | Camera-relative move with momentum; face move direction (analog stick magnitude scales speed) |
 | Q / E | Strafe left / right (facing unchanged) |
-| Mouse / trackpad | Free look (orbit + tilt); soft follow only on pure W |
-| Shift | Hold to run (Sportif File3D) |
+| Mouse / trackpad | Free look (orbit + tilt); soft follow only on pure W; camera lags + holds Y in air |
+| Shift | Hold to run (soft speed cap + Sportif File3D) |
 | LMB or Alt | Attack |
-| Space | Jump |
+| Space | Jump (hold for height; coyote + buffer); mid-air = dive |
+| Ctrl | Ground dive / long-jump at speed |
 | F | Talk / search |
 | Tab or I | Inventory |
 | H | Holomap |
