@@ -1,6 +1,7 @@
 #include "C_EXTERN.H"
 #include "INPUT_INTENT.H"
 #include "KBM.H"
+#include "MODERN.H"
 #include "LIFECYCLE_SAVE.H"
 #include "IMAGE_LOAD.H"
 
@@ -2253,6 +2254,17 @@ restartloop:
 
         if (!CameraZone) {
             if (!CinemaMode) {
+                /* Modern pack: own look + camera entirely outdoors. Skip
+                   FollowCam / GereExtKeys mouse orbit so AddBetaCam cannot
+                   fight the independent yaw. */
+                if (Modern_Active() AND CubeMode == CUBE_EXTERIEUR) {
+                    Modern_UpdateLook();
+                    if (Input & I_CAMERA) {
+                        Modern_Recenter();
+                        InitWaitNoInput(I_CAMERA);
+                    }
+                    Modern_ApplyCamera();
+                } else {
                 // AlphaCam (touches '+' et '-' *)
                 GereExtKeys(MyKey);
 
@@ -2286,6 +2298,7 @@ restartloop:
 
                 if (FollowCamera AND CubeMode == CUBE_EXTERIEUR)
                     UpdateFollowCameraExt();
+                }
             }
 
             if (FirstTime == AFF_OBJETS_FLIP) {

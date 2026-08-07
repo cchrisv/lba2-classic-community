@@ -66,13 +66,15 @@ meaningful while it is tuned.
 
 ### Modern keyboard + mouse pack (`kbm 1`)
 
-Applies a common third-person adventure layout and turns on camrel, intent, Auto
-camera, free mouse look, and a lower over-shoulder elevation:
+Enables the **MODERN** camera + locomotion path ([SOURCES/MODERN.CPP](../SOURCES/MODERN.CPP))
+— a from-scratch third-person implementation that does **not** reuse FollowCam’s
+behind-hero `AddBetaCam` model or CamRel. Independent yaw/pitch own
+`SetFollowCamera`; WASD/stick move in that camera’s ground plane.
 
 | Input | Action |
 |-------|--------|
 | WASD (arrows still work) | Camera-relative move (S = backpedal) |
-| Mouse / trackpad | Free look (orbit + tilt; no RMB hold) |
+| Mouse / trackpad | Free look (orbit + tilt) |
 | Shift | Run |
 | LMB or Alt | Attack |
 | Space | Jump / comportement action |
@@ -80,9 +82,8 @@ camera, free mouse look, and a lower over-shoulder elevation:
 | Tab or I | Inventory |
 | H | Holomap |
 
-Also forces `cam_hold_angle` on for the session so free-look yaw does not
-auto-recenter while walking. `kbm 0` restores the previous keys, mouse-drag
-mode, hold-angle, and related flags.
+`modern 1` enables the path without remapping keys. `kbm 0` restores the
+previous keys and flags.
 
 ### Gamepad right stick
 

@@ -10,8 +10,8 @@ extern "C" {
 
 /* P2 modern keyboard+mouse pack — common third-person adventure layout.
  *
- *   WASD     camera-relative move (via CamRel)
- *   Mouse    free look / orbit (Auto camera)
+ *   WASD     camera-relative move (MODERN loco — not tank/CamRel)
+ *   Mouse    free look (MODERN independent yaw/pitch camera)
  *   Shift    run
  *   LMB/Alt  attack
  *   Space    jump / comportement action
@@ -19,9 +19,8 @@ extern "C" {
  *   Tab / I  inventory
  *   H        holomap
  *
- * Off by default. `kbm 1` applies the pack (keys, camrel, intent, follow,
- * free mouse look, over-shoulder elevation). `kbm 0` restores classic
- * keyboard defaults and turns the pack off. Session-only: cfg writes use the
+ * Off by default. `kbm 1` enables the MODERN camera+loco path and remaps
+ * keys. `kbm 0` restores classic defaults. Session-only: cfg writes use the
  * pre-pack snapshot so bindings are not rewritten on exit.
  */
 

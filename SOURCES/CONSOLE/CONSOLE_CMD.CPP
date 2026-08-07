@@ -18,6 +18,7 @@
 #include "../INPUT_INTENT.H"
 #include "../CAMREL.H"
 #include "../KBM.H"
+#include "../MODERN.H"
 #include "../GAMEMENU.H"
 #include "../MUSIC.H"
 #include "../AMBIANCE.H"
@@ -1834,8 +1835,7 @@ static void cmd_camrel(int argc, const char *argv[]) {
     }
 }
 
-/* Modern keyboard+mouse pack: WASD cam-rel, free mouse look, Shift=run, LMB
-   attack, over-shoulder Auto camera. */
+/* Modern keyboard+mouse pack: enables MODERN camera+loco + WASD bindings. */
 static void cmd_kbm(int argc, const char *argv[]) {
     if (argc >= 2) {
         if (strcmp(argv[1], "0") && strcmp(argv[1], "1")) {
@@ -1847,10 +1847,23 @@ static void cmd_kbm(int argc, const char *argv[]) {
         else
             Kbm_Restore();
     }
-    Console_Print("kbm = %d (camrel=%d intent=%d follow=%d mouse_drag=%d)",
-                  (int)KbmPackEnabled, (int)CamRelEnabled,
-                  (int)IntentLayerEnabled, (int)FollowCamera,
-                  (int)FlagMouseCameraDrag);
+    Console_Print("kbm = %d (modern=%d intent=%d)",
+                  (int)KbmPackEnabled, (int)ModernEnabled,
+                  (int)IntentLayerEnabled);
+}
+
+static void cmd_modern(int argc, const char *argv[]) {
+    if (argc >= 2) {
+        if (strcmp(argv[1], "0") && strcmp(argv[1], "1")) {
+            Console_Print("modern: expected 0 or 1 (got '%s')", argv[1]);
+            return;
+        }
+        ModernEnabled = (argv[1][0] == '1');
+        if (ModernEnabled)
+            Modern_SyncFromWorld();
+    }
+    Console_Print("modern = %d (active=%d)",
+                  (int)ModernEnabled, (int)Modern_Active());
 }
 
 static void cmd_behaviour(int argc, const char *argv[]) {
@@ -2260,8 +2273,14 @@ void Console_RegisterAll(void) {
     Console_RegisterCommandEx("kbm", cmd_kbm,
                               "Modern keyboard+mouse control pack (off by default)",
                               "kbm [0|1]",
-                              "WASD cam-rel move, free mouse look, Shift=run, LMB/Alt=attack, E=talk, "
-                              "Tab=inventory, Auto camera over-shoulder. 'kbm 0' restores classic keys.");
+                              "Enables the MODERN camera+loco path: WASD camera-relative move, free "
+                              "mouse look, Shift=run, LMB/Alt=attack, E=talk, Tab=inventory. "
+                              "'kbm 0' restores classic keys.");
+    Console_RegisterCommandEx("modern", cmd_modern,
+                              "Modern third-person camera+loco (off by default)",
+                              "modern [0|1]",
+                              "Independent yaw/pitch camera and camera-space WASD/stick. "
+                              "Preferred via 'kbm 1'. Does not reuse FollowCam or CamRel.");
     Console_RegisterCommandEx("weapon", cmd_weapon, "Read/set hero active weapon",
                               "weapon [n]", "Sets the Weapon global (1=magic ball). Ammo/inventory may need vargame.");
     Console_RegisterCommandEx("varcube", cmd_varcube, "Read/set a scene (cube) Life variable",

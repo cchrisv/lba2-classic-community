@@ -2,6 +2,7 @@
 
 #include "C_EXTERN.H"
 #include "CAMREL.H"
+#include "MODERN.H"
 #include "INPUT_INTENT.H"
 #include "FOLLOWCAM_CFG.H"
 #include "GAMEMENU_MOUSE.H"
@@ -36,6 +37,7 @@ static S32 s_savedHdPitch;
 static S32 s_savedFollow;
 static S32 s_savedHoldAngle;
 static S32 s_savedCamRel;
+static S32 s_savedModern;
 static S32 s_savedIntent;
 
 /* Modern keyboard layout. Arrows stay on Key2 so a pad-less player can still
@@ -87,6 +89,7 @@ void Kbm_Apply(void) {
         s_savedFollow = FollowCamera;
         s_savedHoldAngle = FollowCamHoldAngle;
         s_savedCamRel = CamRelEnabled;
+        s_savedModern = ModernEnabled;
         s_savedIntent = IntentLayerEnabled;
         s_haveSaved = TRUE;
     }
@@ -94,20 +97,21 @@ void Kbm_Apply(void) {
     memcpy(DefKeys, KbmKeysModern, sizeof(T_DEF_KEY) * MAX_INPUT);
     InitInput();
 
-    CamRelEnabled = TRUE;
+    /* Modern path owns look + loco. CamRel/FollowCam stay off so they cannot
+       fight the independent yaw. */
+    ModernEnabled = TRUE;
+    CamRelEnabled = FALSE;
     IntentLayerEnabled = TRUE;
-    FollowCamera = TRUE;
-    /* Free-look third person: keep AddBetaCam from auto-recentering while
-       walking so WASD stays screen-stable after CamRel's yaw compensation. */
-    FollowCamHoldAngle = TRUE;
-    FlagMouseCamera = TRUE;
-    FlagMouseCameraDrag = FALSE; /* free look — motion orbits without RMB */
+    FollowCamera = FALSE;
+    FlagMouseCamera = FALSE;
+    FlagMouseCameraDrag = FALSE;
 
     AlphaCam = KBM_SHOULDER_ALPHA;
     if (AlphaCam < FOLLOW_CAM_ALPHA_MIN)
         AlphaCam = FOLLOW_CAM_ALPHA_MIN;
     FollowCamBaseDist = KBM_SHOULDER_DIST;
     FollowCamHDPitchGain = KBM_HD_PITCH_GAIN;
+    Modern_SyncFromWorld();
 
     KbmPackEnabled = TRUE;
 }
@@ -120,11 +124,13 @@ void Kbm_Restore(void) {
         FollowCamera = s_savedFollow;
         FollowCamHoldAngle = s_savedHoldAngle;
         CamRelEnabled = s_savedCamRel;
+        ModernEnabled = s_savedModern;
         IntentLayerEnabled = s_savedIntent;
         s_haveSaved = FALSE;
     } else {
         memcpy(DefKeys, DefKeysDefault95, sizeof(T_DEF_KEY) * MAX_INPUT);
         CamRelEnabled = FALSE;
+        ModernEnabled = FALSE;
         IntentLayerEnabled = FALSE;
         FlagMouseCameraDrag = TRUE;
         FollowCamHDPitchGain = FOLLOW_CAM_HD_PITCH_GAIN_DEFAULT;

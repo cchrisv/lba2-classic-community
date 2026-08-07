@@ -1,6 +1,7 @@
 #include "C_EXTERN.H"
 #include "INPUT_INTENT.H"
 #include "CAMREL.H"
+#include "MODERN.H"
 
 #include "DEMO_SEED.H"
 #include "SAVEGAME.H"
@@ -4382,6 +4383,16 @@ void DoDir(U8 numobj) {
                 AND(Input & (I_LEFT | I_RIGHT))) {
             // Magouille pour que les esquives interrompent les armes
             Input &= ~(I_FIRE);
+        }
+
+        /* Modern third-person loco (independent camera yaw) — completely
+           bypasses tank and CamRel when enabled. */
+        if (numobj == NUM_PERSO AND Modern_TryDrive(ptrobj)) {
+            RestartMove(&ptrobj->BoundAngle.Move);
+            LastInput = Input;
+            LastMyJoy = I_UP;
+            LastMyFire = (Input & I_FIRE);
+            break;
         }
 
         /* P2 camera-relative stick: face the stick's screen-space heading and
