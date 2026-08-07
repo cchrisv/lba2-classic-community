@@ -2633,8 +2633,6 @@ void ReajustPos(U8 col) {
 /*──────────────────────────────────────────────────────────────────────────*/
 void ReceptionObj() {
     if (AnimNumObj == NUM_PERSO) {
-        S32 fallDist;
-
         if (APtObj->WorkFlags & SKATING)
             return;
 
@@ -2647,17 +2645,7 @@ void ReceptionObj() {
             return;
         }
 
-        fallDist = StartYFalling - Nyw;
-
-        /* Modern Odyssey land: dust + roll-out / run-through. Hard falls
-           still take the classic damage path below. */
-        if (Modern_OwnsMotion() AND Modern_OnLand(fallDist)) {
-            StartYFalling = 0;
-            APtObj->WorkFlags &= ~FALLING;
-            return;
-        }
-
-        if (fallDist >= 16 * SIZE_BRICK_Y) { // trop haut mort directe
+        if (StartYFalling - Nyw >= 16 * SIZE_BRICK_Y) { // trop haut mort directe
             InitHitExtraPof(APtObj->Obj.X,
                             APtObj->Obj.Y + APtObj->YMax + 1,
                             APtObj->Obj.Z,
@@ -2665,7 +2653,7 @@ void ReceptionObj() {
 
             APtObj->LifePoint = 0;
             InitAnim(GEN_ANIM_RECEPTION_2, ANIM_ALL_THEN, NUM_PERSO);
-        } else if (fallDist >= 8 * SIZE_BRICK_Y) { // se fait mal
+        } else if (StartYFalling - Nyw >= 8 * SIZE_BRICK_Y) { // se fait mal
             InitHitExtraPof(APtObj->Obj.X,
                             APtObj->Obj.Y + APtObj->YMax + 1,
                             APtObj->Obj.Z,
@@ -2673,7 +2661,7 @@ void ReceptionObj() {
 
             APtObj->LifePoint -= 5;
             InitAnim(GEN_ANIM_RECEPTION_2, ANIM_ALL_THEN, NUM_PERSO);
-        } else if (fallDist > 1) { // reception normale
+        } else if (StartYFalling - Nyw > 1) { // reception normale
             InitAnim(GEN_ANIM_RECEPTION, ANIM_ALL_THEN, NUM_PERSO);
         } else {
             InitAnim(GEN_ANIM_RIEN, ANIM_REPEAT, NUM_PERSO);
@@ -3249,19 +3237,6 @@ void GereObjAnim(U8 numobj) {
     if (APtObj->Obj.Anim.Num != -1) {
         S32 flag = ObjectSetInterDep(&APtObj->Obj);
 
-        /* Modern stride rate: scale the keyframe duration that
-           ObjectSetInterDep just assigned. Kept out of T_OBJ_3D so the
-           savegame native-stride discriminator
-           (sizeof(T_OBJ_3D)-sizeof(CurrentFrame)) stays ABI-stable. */
-        if ((flag & FLAG_FRAME) AND numobj == NUM_PERSO AND Modern_OwnsMotion()) {
-            S32 rate = Modern_AnimRate();
-            if (rate > 0 AND rate != 256) {
-                U32 dur = APtObj->Obj.NextTimer - APtObj->Obj.LastTimer;
-                APtObj->Obj.NextTimer =
-                    APtObj->Obj.LastTimer + (dur * 256) / (U32)rate;
-            }
-        }
-
         if (APtObj->Obj.Master & 1)
             APtObj->WorkFlags |= ANIM_MASTER_ROT;
         else
@@ -3561,10 +3536,6 @@ void DoAnim(U8 numobj) {
         validepos = FALSE;
     }
 
-    /* Odyssey velocity layer: modern owns grounded XZ. Never clears FALLING. */
-    if (numobj == NUM_PERSO AND Modern_OwnsMotion())
-        Modern_ApplyMotion(OldX, OldY, OldZ, &Nxw, &Nyw, &Nzw);
-
     /*──────────────────────────────────────────────────────────────────────────*/
     /* test CodeJeu Water, Electric And Roller  */
 
@@ -3824,9 +3795,6 @@ void DoAnim(U8 numobj) {
     APtObj->Obj.X = Nxw;
     APtObj->Obj.Y = Nyw;
     APtObj->Obj.Z = Nzw;
-
-    if (numobj == NUM_PERSO AND Modern_OwnsMotion())
-        Modern_MotionResult(Nxw - OldX, Nyw - OldY, Nzw - OldZ);
 
 findoanim:
 

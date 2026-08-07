@@ -1,5 +1,4 @@
 #include "C_EXTERN.H"
-#include "MODERN.H"
 
 /*══════════════════════════════════════════════════════════════════════════*
 		      ██▀▀▀ █▀▀▀▀ █▀▀▀█  █    █▀▀▀█ ▀▀█▀▀
@@ -559,8 +558,6 @@ void GereAnimAction(T_OBJET *ptrobj, U8 numobj) {
                                     1,
                                     ptrobj->Obj.X, ptrobj->Obj.Y, ptrobj->Obj.Z);
                 }
-                if (numobj == NUM_PERSO)
-                    Modern_OnFootstep(ptrobj->Obj.X, ptrobj->Obj.Y, ptrobj->Obj.Z);
             }
             break;
 
@@ -577,8 +574,6 @@ void GereAnimAction(T_OBJET *ptrobj, U8 numobj) {
                                     1,
                                     ptrobj->Obj.X, ptrobj->Obj.Y, ptrobj->Obj.Z);
                 }
-                if (numobj == NUM_PERSO)
-                    Modern_OnFootstep(ptrobj->Obj.X, ptrobj->Obj.Y, ptrobj->Obj.Z);
             }
             break;
 
