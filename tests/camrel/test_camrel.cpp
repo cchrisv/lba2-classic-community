@@ -27,6 +27,21 @@ static void test_camera_forward(void) {
     EXPECT_EQ(CamRel_CameraForward(4096 + 2048), 0);
 }
 
+static void test_view_forward_iso_vs_3d(void) {
+    /* Iso screen-up is the fixed (-X,-Z) diagonal from LongProjectPointIso. */
+    EXPECT_EQ(CamRel_ViewForward(2048, TRUE), CAMREL_ISO_SCREEN_UP);
+    EXPECT_EQ(CamRel_ViewForward(0, TRUE), CAMREL_ISO_SCREEN_UP);
+    EXPECT_EQ(CAMREL_ISO_SCREEN_UP, 2560);
+    /* 3D still follows BetaCam. */
+    EXPECT_EQ(CamRel_ViewForward(2048, FALSE), 0);
+    EXPECT_EQ(CamRel_ViewForward(1024, FALSE), 1024);
+    /* Iso W/A/D/S land on the screen axes via the same offset math. */
+    EXPECT_EQ(CamRel_TargetBeta(CAMREL_ISO_SCREEN_UP, 90.0f), 2560);  /* W */
+    EXPECT_EQ(CamRel_TargetBeta(CAMREL_ISO_SCREEN_UP, 180.0f), 3584); /* A */
+    EXPECT_EQ(CamRel_TargetBeta(CAMREL_ISO_SCREEN_UP, 0.0f), 1536);   /* D */
+    EXPECT_EQ(CamRel_TargetBeta(CAMREL_ISO_SCREEN_UP, 270.0f), 512);  /* S */
+}
+
 static void test_stick_offset_matches_tank_turn(void) {
     /* Engine ground truth (ManualRealAngle): I_LEFT → +Beta, I_RIGHT → −Beta.
        Digitiser: stick-left → I_LEFT, stick-right → I_RIGHT.
@@ -53,6 +68,21 @@ static void test_target_chirality(void) {
     EXPECT_EQ(CamRel_TargetBeta(1024, 180.0f), 2048);
 }
 
+static void test_keyboard_degrees(void) {
+    /* Bits match INPUT.H: I_UP=1 I_DOWN=2 I_LEFT=4 I_RIGHT=8. */
+    EXPECT_EQ(CamRel_KeyboardDegrees(0), -1);
+    EXPECT_EQ(CamRel_KeyboardDegrees(1), 90);          /* up */
+    EXPECT_EQ(CamRel_KeyboardDegrees(8), 0);           /* right */
+    EXPECT_EQ(CamRel_KeyboardDegrees(2), 270);         /* down */
+    EXPECT_EQ(CamRel_KeyboardDegrees(4), 180);         /* left */
+    EXPECT_EQ(CamRel_KeyboardDegrees(1 | 8), 45);      /* up+right */
+    EXPECT_EQ(CamRel_KeyboardDegrees(1 | 4), 135);     /* up+left */
+    EXPECT_EQ(CamRel_KeyboardDegrees(2 | 4), 225);     /* down+left */
+    EXPECT_EQ(CamRel_KeyboardDegrees(2 | 8), 315);     /* down+right */
+    EXPECT_EQ(CamRel_KeyboardDegrees(1 | 2), -1);      /* up+down cancel */
+    EXPECT_EQ(CamRel_KeyboardDegrees(4 | 8), -1);      /* left+right cancel */
+}
+
 static void test_lerp_settles(void) {
     EXPECT_EQ(CamRel_LerpBeta(100, 100, 2, 3, 10), 100);
     EXPECT_EQ(CamRel_LerpBeta(100, 105, 2, 3, 10), 105);
@@ -67,8 +97,10 @@ static void test_lerp_settles(void) {
 
 int main(void) {
     test_camera_forward();
+    test_view_forward_iso_vs_3d();
     test_stick_offset_matches_tank_turn();
     test_target_chirality();
+    test_keyboard_degrees();
     test_lerp_settles();
 
     if (g_fails) {

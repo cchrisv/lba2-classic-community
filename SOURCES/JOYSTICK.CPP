@@ -1,5 +1,6 @@
 #include "C_EXTERN.H"
 #include "CAMREL.H"
+#include "MODERN.H"
 
 #include "TOUCH_INPUT.H"
 
@@ -354,7 +355,7 @@ void UpdateJoystick(void) {
     // locomotion owns it (P2): there OBJECT/CAMREL reads the raw axes and turns
     // the hero toward a screen-space heading, so emitting LSTICK scancodes too
     // would also feed the tank LEFT=turn / UP=forward path and fight it.
-    if (CamRel_OwnsLeftStick()) {
+    if (CamRel_OwnsLeftStick() OR Modern_OwnsLeftStick()) {
         s_prevLeftDir = DIR_NEUTRAL;
     } else {
         ApplyStickDirection(lx, ly, K_GAMEPAD_LSTICK_LEFT, K_GAMEPAD_LSTICK_RIGHT,

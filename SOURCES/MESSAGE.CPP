@@ -12,6 +12,7 @@
 /*-------------------------------------------------------------------------*/
 
 #include "C_EXTERN.H"
+#include "MODERN.H"
 #include "IMAGE_LOAD.H"
 
 #include "CONSOLE/CONSOLE.H"
@@ -1843,6 +1844,10 @@ void InitWhoSpeak(S32 numobj) {
     }
 
     FlagAnimWhoSpeak = TRUE;
+
+    /* Modern: release mouse grab + eat Space jump edge before the modal
+       spins (Dial nests inside MainLoop so UpdateLook won't run until exit). */
+    Modern_OnDialogueBegin();
 
     AlphaSpeak = PtrWhoSpeak->Obj.Alpha;
     BetaSpeak = PtrWhoSpeak->Obj.Beta;

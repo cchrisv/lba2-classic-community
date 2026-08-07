@@ -1,5 +1,7 @@
 #include "C_EXTERN.H"
 #include "INPUT_INTENT.H"
+#include "KBM.H"
+#include "MODERN.H"
 #include "LIFECYCLE_SAVE.H"
 #include "IMAGE_LOAD.H"
 
@@ -994,6 +996,7 @@ restartloop:
         LifecycleSave_BeginMainLoopPump();
         MyGetInput();
         LifecycleSave_EndMainLoopPump();
+        Kbm_AugmentInput(); /* LMB → attack while the modern KBM pack is on */
 
         if (Window_QuitRequested()) {
             LifecycleSave_QuitAndTerminate();
@@ -2251,6 +2254,17 @@ restartloop:
 
         if (!CameraZone) {
             if (!CinemaMode) {
+                /* Modern pack: own look + camera entirely outdoors. Skip
+                   FollowCam / GereExtKeys mouse orbit so AddBetaCam cannot
+                   fight the independent yaw. */
+                if (Modern_Active() AND CubeMode == CUBE_EXTERIEUR) {
+                    Modern_UpdateLook();
+                    if (Input & I_CAMERA) {
+                        Modern_Recenter();
+                        InitWaitNoInput(I_CAMERA);
+                    }
+                    Modern_ApplyCamera();
+                } else {
                 // AlphaCam (touches '+' et '-' *)
                 GereExtKeys(MyKey);
 
@@ -2284,6 +2298,7 @@ restartloop:
 
                 if (FollowCamera AND CubeMode == CUBE_EXTERIEUR)
                     UpdateFollowCameraExt();
+                }
             }
 
             if (FirstTime == AFF_OBJETS_FLIP) {
@@ -2306,7 +2321,8 @@ restartloop:
                  * which is most visible in iso scenes (iso centre shifts with
                  * ModeDesiredX, so hero screen-X tracked the static 539). */
                 if ((Xp<(ClipWindowXMin + 80) OR Xp>(ClipWindowXMax - 100) OR Yp<(80 + ClipWindowYMin) OR Yp>(ClipWindowYMax - 50))
-                        AND !(FollowCamera AND CubeMode == CUBE_EXTERIEUR)) {
+                        AND !(FollowCamera AND CubeMode == CUBE_EXTERIEUR)
+                        AND !(Modern_Active() AND CubeMode == CUBE_EXTERIEUR)) {
                     SaveTimer();
 
                     if (CubeMode == CUBE_INTERIEUR) {
@@ -2640,7 +2656,7 @@ S32 WriteConfigFile(void) {
 
     DefFileBufferWriteValue("MenuMouse", FlagMenuMouse);
     DefFileBufferWriteValue("MouseCamera", FlagMouseCamera);
-    DefFileBufferWriteValue("MouseCameraDrag", FlagMouseCameraDrag);
+    DefFileBufferWriteValue("MouseCameraDrag", Kbm_MouseDragForPersist());
     DefFileBufferWriteValue("MouseSensitivityX", MouseCameraSensX);
     DefFileBufferWriteValue("MouseSensitivityY", MouseCameraSensY);
     DefFileBufferWriteValue("MouseInvertY", MouseCameraInvertY);
@@ -2650,7 +2666,7 @@ S32 WriteConfigFile(void) {
     DefFileBufferWriteValue("FollowCamDriftDivisor", FollowCamDriftDivisor);
     DefFileBufferWriteValue("FollowCamHDRecompose", FollowCamHDRecompose);
     DefFileBufferWriteValue("FollowCamHDExcessCap", FollowCamHDExcessCap);
-    DefFileBufferWriteValue("FollowCamHDPitchGain", FollowCamHDPitchGain);
+    DefFileBufferWriteValue("FollowCamHDPitchGain", Kbm_HdPitchForPersist());
     DefFileBufferWriteValue("FollowCamHDDistGain", FollowCamHDDistGain);
     DefFileBufferWriteValue("FollowCamHDLeanGain", FollowCamHDLeanGain);
     DefFileBufferWriteValue("FollowCamGround", FollowCamGround);

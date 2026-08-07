@@ -48,20 +48,49 @@ recenters behind the hero. Tunables in `lba2.cfg`:
 
 ### Gamepad left stick — camera-relative locomotion (P2, off by default)
 
-When `camrel 1` is set, exterior scenes take the left stick out of the 8-way
-digitiser and drive the hero from the raw axes ([SOURCES/CAMREL.CPP](../SOURCES/CAMREL.CPP)):
-the stick's screen-space direction becomes a target heading relative to
-`BetaCam`, the hero turns toward it with the same tight rotational lerp the
-manual camera orbit uses, and deflection walks forward. Keyboard and D-pad stay
-body-relative (tank). Climbing, vehicles, interiors, cinema, equipment modes (jetpack / protopack /
-…) and jetpack hover (`ARRIMAGE`) release the stick back to the digitiser so
-those shipping paths — which still read `I_UP` from Input before camrel runs —
-keep working. Mid-jump **keeps** ownership and freezes turn (matching
-`ManualRealAngle`'s jump freeze) so the digitiser cannot inject tank LEFT/RIGHT
-under the hero in the air. Camera zones keep ownership and use the zone's
-`BetaCam` — that *is* the per-state handling. Pair with `intent 1` for the full
-modern control pack (walk/run from stick magnitude). Off by default so Classic
-comparisons and AT-4 stay meaningful while it is tuned.
+When `camrel 1` is set, scenes drive the hero from camera-relative heading
+([SOURCES/CAMREL.CPP](../SOURCES/CAMREL.CPP)): keyboard/D-pad `I_JOY` when held
+(keyboard wins over stick drift), otherwise live stick axes. The hero turns
+toward that heading with the tight ManualCamera orbit lerp and walks forward.
+- **Exteriors (3D):** forward = follow-cam orbit yaw (`AddBetaCam + hero.Beta`)
+  or `2048 - BetaCam` for fixed/zone cameras. Hero turns nudge `AddBetaCam` so
+  the world yaw stays put — without that, A/D orbit the camera.
+- **Interiors (iso):** forward is the fixed screen-up diagonal `2560`
+  (`LongProjectPointIso`); `BetaCam` is not the view indoors.
+Pure keyboard/D-pad S faces the camera and backpedals (`GEN_ANIM_RECULE`).
+Climbing, vehicles, interiors (unless `kbm 1`), cinema, equipment modes
+(jetpack / protopack / …) and jetpack hover (`ARRIMAGE`) release the stick
+digitiser so those shipping paths keep working. Mid-jump **keeps** ownership
+and freezes turn. Off by default so Classic comparisons and AT-4 stay
+meaningful while it is tuned.
+
+### Modern keyboard + mouse pack (`kbm 1`)
+
+Enables the **MODERN** Odyssey-feel control brain + camera
+([SOURCES/MODERN.CPP](../SOURCES/MODERN.CPP)). This is a real velocity-based
+player brain (input→momentum→anim→facing), not Intent / Comportement-wheel /
+`I_FIRE` orchestration. The engine collision pipeline still resolves proposed
+positions; modern feeds `Nxw/Nyw/Nzw` each tick and scales anim playback so
+stride matches speed. Mouse free-look is independent; movement is
+**camera-relative face-and-run** with optional strafe, coyote time, jump
+buffering, variable jump height, dive, procedural lean, and landing dust.
+`SetComportement(Normal/Sportif)` is used only as File3D sync so scripts still
+see a coherent `Comportement`.
+
+| Input | Action |
+|-------|--------|
+| W / A / S / D | Camera-relative move with momentum; face move direction (analog stick magnitude scales speed) |
+| Q / E | Strafe left / right (facing unchanged) |
+| Mouse / trackpad | Orbit/tilt (briefly pauses), then camera always eases back behind + overhead; building clearance |
+| Shift | Hold to run (soft speed cap + Sportif File3D) |
+| LMB or Alt | Attack |
+| Space | Jump (classic SAUTE; coyote + buffer on takeoff) |
+| F | Talk / search |
+| Tab or I | Inventory |
+| H | Holomap |
+
+`modern 1` enables the brain without remapping keys. `kbm 0` restores the
+previous keys and flags. Intent stays **off** under `kbm 1`.
 
 ### Gamepad right stick
 

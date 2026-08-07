@@ -1,6 +1,7 @@
 #include "C_EXTERN.H"
 #include "INPUT_INTENT.H"
 #include "CAMREL.H"
+#include "MODERN.H"
 
 #include "DEMO_SEED.H"
 #include "SAVEGAME.H"
@@ -2632,6 +2633,8 @@ void ReajustPos(U8 col) {
 /*──────────────────────────────────────────────────────────────────────────*/
 void ReceptionObj() {
     if (AnimNumObj == NUM_PERSO) {
+        S32 fallDist;
+
         if (APtObj->WorkFlags & SKATING)
             return;
 
@@ -2644,7 +2647,17 @@ void ReceptionObj() {
             return;
         }
 
-        if (StartYFalling - Nyw >= 16 * SIZE_BRICK_Y) { // trop haut mort directe
+        fallDist = StartYFalling - Nyw;
+
+        /* Modern Odyssey land: dust + roll-out / run-through. Hard falls
+           still take the classic damage path below. */
+        if (Modern_OwnsMotion() AND Modern_OnLand(fallDist)) {
+            StartYFalling = 0;
+            APtObj->WorkFlags &= ~FALLING;
+            return;
+        }
+
+        if (fallDist >= 16 * SIZE_BRICK_Y) { // trop haut mort directe
             InitHitExtraPof(APtObj->Obj.X,
                             APtObj->Obj.Y + APtObj->YMax + 1,
                             APtObj->Obj.Z,
@@ -2652,7 +2665,7 @@ void ReceptionObj() {
 
             APtObj->LifePoint = 0;
             InitAnim(GEN_ANIM_RECEPTION_2, ANIM_ALL_THEN, NUM_PERSO);
-        } else if (StartYFalling - Nyw >= 8 * SIZE_BRICK_Y) { // se fait mal
+        } else if (fallDist >= 8 * SIZE_BRICK_Y) { // se fait mal
             InitHitExtraPof(APtObj->Obj.X,
                             APtObj->Obj.Y + APtObj->YMax + 1,
                             APtObj->Obj.Z,
@@ -2660,7 +2673,7 @@ void ReceptionObj() {
 
             APtObj->LifePoint -= 5;
             InitAnim(GEN_ANIM_RECEPTION_2, ANIM_ALL_THEN, NUM_PERSO);
-        } else if (StartYFalling - Nyw > 1) { // reception normale
+        } else if (fallDist > 1) { // reception normale
             InitAnim(GEN_ANIM_RECEPTION, ANIM_ALL_THEN, NUM_PERSO);
         } else {
             InitAnim(GEN_ANIM_RIEN, ANIM_REPEAT, NUM_PERSO);
@@ -3236,6 +3249,19 @@ void GereObjAnim(U8 numobj) {
     if (APtObj->Obj.Anim.Num != -1) {
         S32 flag = ObjectSetInterDep(&APtObj->Obj);
 
+        /* Modern stride rate: scale the keyframe duration that
+           ObjectSetInterDep just assigned. Kept out of T_OBJ_3D so the
+           savegame native-stride discriminator
+           (sizeof(T_OBJ_3D)-sizeof(CurrentFrame)) stays ABI-stable. */
+        if ((flag & FLAG_FRAME) AND numobj == NUM_PERSO AND Modern_OwnsMotion()) {
+            S32 rate = Modern_AnimRate();
+            if (rate > 0 AND rate != 256) {
+                U32 dur = APtObj->Obj.NextTimer - APtObj->Obj.LastTimer;
+                APtObj->Obj.NextTimer =
+                    APtObj->Obj.LastTimer + (dur * 256) / (U32)rate;
+            }
+        }
+
         if (APtObj->Obj.Master & 1)
             APtObj->WorkFlags |= ANIM_MASTER_ROT;
         else
@@ -3535,6 +3561,10 @@ void DoAnim(U8 numobj) {
         validepos = FALSE;
     }
 
+    /* Odyssey velocity layer: modern owns grounded XZ. Never clears FALLING. */
+    if (numobj == NUM_PERSO AND Modern_OwnsMotion())
+        Modern_ApplyMotion(OldX, OldY, OldZ, &Nxw, &Nyw, &Nzw);
+
     /*──────────────────────────────────────────────────────────────────────────*/
     /* test CodeJeu Water, Electric And Roller  */
 
@@ -3795,6 +3825,9 @@ void DoAnim(U8 numobj) {
     APtObj->Obj.Y = Nyw;
     APtObj->Obj.Z = Nzw;
 
+    if (numobj == NUM_PERSO AND Modern_OwnsMotion())
+        Modern_MotionResult(Nxw - OldX, Nyw - OldY, Nzw - OldZ);
+
 findoanim:
 
     if (numobj == NUM_PERSO) {
@@ -4052,6 +4085,12 @@ void DoDir(U8 numobj) {
         } else if (!DemoSlide)
             ActionNormal = FALSE;
 
+        /* Mario-style modern brain: owns loco + jump for NUM_PERSO. Skip the
+           classic Comportement action/jump switch; weapons still run below. */
+        if (numobj == NUM_PERSO AND Modern_UpdatePlayer(ptrobj)) {
+            goto modern_owned_weapons;
+        }
+
         if (numobj == NUM_PERSO) /* protection anim speciales */
         {
             switch (Comportement) {
@@ -4211,6 +4250,7 @@ void DoDir(U8 numobj) {
                 break;
             }
 
+        modern_owned_weapons:
             // lance balle magique ou autre arme
 
             if ((Comportement != C_PROTOPACK AND Comportement != C_JETPACK)
@@ -4373,9 +4413,23 @@ void DoDir(U8 numobj) {
             return;
         }
 
-        if (Jumping
-                AND(ptrobj->GenAnim == GEN_ANIM_RIEN OR ptrobj->GenAnim == GEN_ANIM_RECEPTION OR ptrobj->WorkFlags & ANIM_MASTER_ROT)) {
-            Jumping = FALSE;
+        if (Jumping) {
+            /* Modern: never clear on ANIM_MASTER_ROT alone — SAUTE sets that
+               the same frame InitAnim runs and would cancel jump tracking. */
+            if (ptrobj->GenAnim == GEN_ANIM_RIEN OR ptrobj->GenAnim == GEN_ANIM_RECEPTION)
+                Jumping = FALSE;
+            else if (!(ModernEnabled AND numobj == NUM_PERSO)
+                         AND(ptrobj->WorkFlags & ANIM_MASTER_ROT))
+                Jumping = FALSE;
+        }
+
+        /* Modern brain already ran at the top of MOVE_MANUAL — skip tank/CamRel. */
+        if (numobj == NUM_PERSO AND Modern_OwnsLeftStick()) {
+            RestartMove(&ptrobj->BoundAngle.Move);
+            LastInput = Input;
+            LastMyJoy = I_UP;
+            LastMyFire = (Input & I_FIRE);
+            break;
         }
 
         if ((Input & I_ESQUIVE)
@@ -4937,7 +4991,19 @@ S32 AffOneObject(T_SORT *pt) {
             SetClip(0, 0, ModeDesiredX - 1, FlagWater);
         }
 
-        aff = ObjectDisplay(&ptrobj->Obj);
+        /* Odyssey lean: display-only Alpha/Gamma, restored immediately so
+           Patch_Alpha never sees a non-zero lean on the hero Obj. */
+        if (numobj == NUM_PERSO AND Modern_OwnsMotion()) {
+            S32 saveA = ptrobj->Obj.Alpha;
+            S32 saveG = ptrobj->Obj.Gamma;
+            ptrobj->Obj.Alpha = saveA + Modern_LeanAlpha();
+            ptrobj->Obj.Gamma = saveG + Modern_LeanGamma();
+            aff = ObjectDisplay(&ptrobj->Obj);
+            ptrobj->Obj.Alpha = saveA;
+            ptrobj->Obj.Gamma = saveG;
+        } else {
+            aff = ObjectDisplay(&ptrobj->Obj);
+        }
 
         if (aff) /* objet pas tout clippé */
         {

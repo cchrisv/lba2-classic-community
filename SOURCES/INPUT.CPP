@@ -7,6 +7,7 @@
 
 #include "INPUT.H"
 #include "GAMEPAD_PRESET.H"
+#include "KBM.H"
 
 #include <SYSTEM/LOG.H>
 #include "JOYSTICK.H"
@@ -202,6 +203,7 @@ void ReadInputConfig(void) {
 void WriteInputConfig(void) {
     S32 n;
     char id[50];
+    const T_DEF_KEY *keys;
 
     if (!FileSize(PathConfigFile))
         return;
@@ -211,12 +213,16 @@ void WriteInputConfig(void) {
     // On peut identifier chaque input avec un tableau de chaine,
     // mais bon, bof !!!
 
+    /* While the modern KBM pack is live, persist the pre-pack bindings so a
+       session `kbm 1` cannot rewrite the player's cfg on exit. */
+    keys = Kbm_KeysForPersist();
+
     for (n = 0; n < MAX_INPUT; n++) {
         snprintf(id, sizeof(id), "Input%d_1", n);
-        DefFileBufferWriteValue(id, DefKeys[n].Key1);
+        DefFileBufferWriteValue(id, keys[n].Key1);
 
         snprintf(id, sizeof(id), "Input%d_2", n);
-        DefFileBufferWriteValue(id, DefKeys[n].Key2);
+        DefFileBufferWriteValue(id, keys[n].Key2);
     }
 }
 

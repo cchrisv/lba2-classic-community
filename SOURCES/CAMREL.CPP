@@ -25,6 +25,12 @@ S32 CamRel_CameraForward(S32 betaCam) {
     return (2048 - (betaCam & 4095)) & 4095;
 }
 
+S32 CamRel_ViewForward(S32 betaCam, S32 isIso) {
+    if (isIso)
+        return CAMREL_ISO_SCREEN_UP;
+    return CamRel_CameraForward(betaCam);
+}
+
 S32 CamRel_StickDegreesToOffset(float deg) {
     /* Screen-up (90°) → offset 0.
        Engine ground truth: ManualRealAngle maps I_LEFT → +Beta and I_RIGHT →
@@ -45,6 +51,41 @@ S32 CamRel_StickDegreesToOffset(float deg) {
 
 S32 CamRel_TargetBeta(S32 camForward, float stickDeg) {
     return (camForward + CamRel_StickDegreesToOffset(stickDeg)) & 4095;
+}
+
+S32 CamRel_KeyboardDegrees(U32 joyBits) {
+    /* joyBits is Input & (I_UP|I_DOWN|I_LEFT|I_RIGHT). Opposing axes cancel. */
+    S32 up = (joyBits & 1) != 0;      /* I_UP */
+    S32 down = (joyBits & 2) != 0;    /* I_DOWN */
+    S32 left = (joyBits & 4) != 0;    /* I_LEFT */
+    S32 right = (joyBits & 8) != 0;   /* I_RIGHT */
+
+    if (up && down) {
+        up = 0;
+        down = 0;
+    }
+    if (left && right) {
+        left = 0;
+        right = 0;
+    }
+    if (!up && !down && !left && !right)
+        return -1;
+
+    if (up && right)
+        return 45;
+    if (up && left)
+        return 135;
+    if (down && left)
+        return 225;
+    if (down && right)
+        return 315;
+    if (up)
+        return 90;
+    if (left)
+        return 180;
+    if (down)
+        return 270;
+    return 0; /* right */
 }
 
 S32 CamRel_LerpBeta(S32 current, S32 target, S32 divisor, S32 minStep,
@@ -81,6 +122,7 @@ S32 CamRel_LerpBeta(S32 current, S32 target, S32 divisor, S32 minStep,
 #include "JOYSTICK.H"
 #include "INPUT.H"
 #include "OBJECT.H"
+#include "KBM.H"
 
 #include "3DEXT/VAR_EXT.H"
 
@@ -111,7 +153,10 @@ static S32 StickPastDeadzone(S16 *outX, S16 *outY) {
 static S32 EdgeModeBlocks(T_OBJET *ptrobj) {
     if (!CamRelEnabled)
         return TRUE;
-    if (CubeMode != CUBE_EXTERIEUR)
+    /* Interiors stay tank unless the modern KBM pack is on — then WASD is
+       screen-relative against the iso view's BetaCam, matching the pack's
+       advertised layout indoors and outdoors. */
+    if (CubeMode != CUBE_EXTERIEUR && !KbmPackEnabled)
         return TRUE;
     if (CinemaMode)
         return TRUE;
@@ -149,19 +194,55 @@ S32 CamRel_TryDrive(void *p) {
     T_OBJET *ptrobj = (T_OBJET *)p;
     S16 lx, ly;
     float deg;
+    S32 keyDeg = -1;
     S32 target;
     S32 allowWalk;
+    S32 fromStick;
+    S32 backpedal;
+    S32 camForward;
+    S32 oldBeta;
+    S32 newBeta;
+    S32 dBeta;
 
     if (EdgeModeBlocks(ptrobj))
         return FALSE;
-    if (!StickPastDeadzone(&lx, &ly))
+
+    /* Keyboard wins over stick: a connected pad with stick drift past the
+       deadzone used to steal the path with atan2(noise) and ignore WASD. */
+    keyDeg = CamRel_KeyboardDegrees(Input & (I_UP | I_DOWN | I_LEFT | I_RIGHT));
+    fromStick = StickPastDeadzone(&lx, &ly);
+    if (keyDeg >= 0) {
+        deg = (float)keyDeg;
+        fromStick = FALSE;
+    } else if (fromStick) {
+        /* atan2(-y, x): 0° = east, 90° = north. Same convention as
+           ApplyStickDirection (JOYSTICK.CPP). */
+        deg = atan2f((float)-ly, (float)lx) * (180.0f / (float)M_PI);
+    } else {
         return FALSE;
+    }
 
-    /* atan2(-y, x): 0° = east, 90° = north. Same convention as
-       ApplyStickDirection (JOYSTICK.CPP). */
-    deg = atan2f((float)-ly, (float)lx) * (180.0f / (float)M_PI);
+    /* Iso interiors: BetaCam is not the view (SetAngleCamera zeroes it for
+       TYPE_ISO). Use CubeMode — TypeProj flips during inventory/holomap UI.
+       Free-look follow outdoors: AddBetaCam+hero is the orbit yaw the follow
+       cam aims at (tracks mouse immediately). Fixed/zone cameras use BetaCam. */
+    if (CubeMode != CUBE_EXTERIEUR) {
+        camForward = CamRel_ViewForward(BetaCam, TRUE);
+    } else if (FollowCamera && !CameraZone) {
+        camForward = (AddBetaCam + ptrobj->Obj.Beta) & 4095;
+    } else {
+        camForward = CamRel_ViewForward(BetaCam, FALSE);
+    }
 
-    target = CamRel_TargetBeta(CamRel_CameraForward(BetaCam), deg);
+    /* Pure keyboard/D-pad S: face the camera and backpedal. Facing 180° and
+       MARCHE-toward-camera is the old tank "turn and run" feel and reads as
+       directions being "way off" with free look. Stick keeps face-stick+walk
+       (including south) — that is the pad convention. */
+    backpedal = !fromStick && keyDeg == 270;
+    if (backpedal)
+        target = camForward;
+    else
+        target = CamRel_TargetBeta(camForward, deg);
 
     /* Mid-jump: freeze player turn, matching ManualRealAngle's RestartMove
        when (Jumping & 1023). We still claim the stick so the digitizer does
@@ -175,14 +256,26 @@ S32 CamRel_TryDrive(void *p) {
         return TRUE;
     }
 
-    ptrobj->Obj.Beta = CamRel_LerpBeta(ptrobj->Obj.Beta, target,
-                                       CAMREL_ROT_DIVISOR,
-                                       CAMREL_ROT_MIN_STEP,
-                                       CAMREL_ROT_THRESHOLD);
+    oldBeta = ptrobj->Obj.Beta;
+    newBeta = CamRel_LerpBeta(oldBeta, target,
+                              CAMREL_ROT_DIVISOR,
+                              CAMREL_ROT_MIN_STEP,
+                              CAMREL_ROT_THRESHOLD);
+    /* FollowCam always aims "behind hero" via (AddBetaCam + hero.Beta). If the
+       hero turns under CamRel without compensating AddBetaCam, the camera
+       orbits with him — screen-forward rotates while A/D is held and WASD
+       feels like tank-turn, not screen-space strafe. Keep world camera yaw
+       fixed; mouse/stick orbit still change AddBetaCam on their own. */
+    dBeta = (newBeta - oldBeta) & 4095;
+    if (dBeta > 2048)
+        dBeta -= 4096;
+    if (dBeta != 0)
+        AddBetaCam = (AddBetaCam - dBeta) & 4095;
+    ptrobj->Obj.Beta = newBeta;
 
-    /* Walk when the tank path would honour I_UP — not while firing a weapon
-       (unless ActionNormal). Jumping&1024 is the run-jump wind-up and still
-       walks (OBJECT.CPP keeps MARCHE through it). */
+    /* Walk / backpedal when the tank path would honour move — not while
+       firing a weapon (unless ActionNormal). Jumping&1024 is the run-jump
+       wind-up and still walks (OBJECT.CPP keeps MARCHE through it). */
     allowWalk = (!(Input & I_FIRE) || ActionNormal);
 
     if (allowWalk) {
@@ -190,7 +283,11 @@ S32 CamRel_TryDrive(void *p) {
             InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
         } else if (Input & I_ESQUIVE) {
             if (ptrobj->FlagAnim != ANIM_ALL_THEN)
-                InitAnim(GEN_ANIM_ESQUIVE_AVANT, ANIM_ALL_THEN, NUM_PERSO);
+                InitAnim(backpedal ? GEN_ANIM_ESQUIVE_ARRIERE
+                                   : GEN_ANIM_ESQUIVE_AVANT,
+                         ANIM_ALL_THEN, NUM_PERSO);
+        } else if (backpedal) {
+            InitAnim(GEN_ANIM_RECULE, ANIM_REPEAT, NUM_PERSO);
         } else {
             InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
         }

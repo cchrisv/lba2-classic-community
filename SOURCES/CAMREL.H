@@ -9,16 +9,20 @@ extern "C" {
 
 /* P2 camera-relative locomotion (PORT_PLAN §5.2 v1).
  *
- * When enabled in an exterior scene, the left stick points the hero at a
- * screen-space direction relative to the current camera yaw and walks him
- * forward. Keyboard and D-pad stay body-relative (tank). Off by default so
- * AT-4 and Classic comparisons stay meaningful while this is tuned.
+ * When enabled in an exterior scene, the left stick — and, when the stick is
+ * neutral, keyboard/D-pad I_JOY bits — point the hero at a screen-space
+ * direction relative to the current camera yaw and walk him forward. Pure
+ * keyboard/D-pad S backpedals (face camera-forward + RECULE). Hero turns
+ * compensate AddBetaCam so FollowCam's world yaw stays put (otherwise A/D
+ * orbit the camera and screen-forward drifts — feels like tank controls).
+ * Off by default so AT-4 and Classic comparisons stay meaningful while this
+ * is tuned. The modern keyboard pack (`kbm 1`) turns this on with WASD.
  *
- * Edge modes that release the stick back to the digitiser: interiors, cinema,
- * climbing, vehicles, equipment (jetpack/protopack/…), jetpack hover
- * (ARRIMAGE), skating/falling, master-rotation. Mid-jump does NOT release —
- * it keeps ownership and freezes turn so the digitiser cannot inject tank
- * LEFT/RIGHT under the hero in the air.
+ * Edge modes that release the stick back to the digitiser: interiors (unless
+ * KBM pack), cinema, climbing, vehicles, equipment (jetpack/protopack/…),
+ * jetpack hover (ARRIMAGE), skating/falling, master-rotation. Mid-jump does
+ * NOT release — it keeps ownership and freezes turn so the digitiser cannot
+ * inject tank LEFT/RIGHT under the hero in the air.
  */
 
 /* Master switch. */
@@ -28,16 +32,28 @@ extern S32 CamRelEnabled;
    this frame — JOYSTICK consults this before ApplyStickDirection. */
 S32 CamRel_OwnsLeftStick(void);
 
-/* Drive the hero from the left stick. Returns TRUE if this frame's MOVE_MANUAL
-   joy block should be skipped (stick is active and owned). Always cheap when
-   disabled or the stick is neutral. Takes a T_OBJET* but typed void* so this
-   header does not need DEFINES.H (T_OBJET is a typedef, not a struct tag). */
+/* Drive the hero from the left stick, or from keyboard/D-pad I_JOY when the
+   stick is neutral. Returns TRUE if this frame's MOVE_MANUAL joy block should
+   be skipped. Takes a T_OBJET* but typed void* so this header does not need
+   DEFINES.H (T_OBJET is a typedef, not a struct tag). */
 S32 CamRel_TryDrive(void *ptrobj);
 
 /* Pure helpers — host-tested. Angle units are the engine's 0..4095 circle. */
 
-/* Screen-forward world heading from the current camera yaw. */
+/* Map I_UP/DOWN/LEFT/RIGHT bits to atan2 degrees (0=east, 90=north), or -1
+   when no direction / opposing keys cancel. */
+S32 CamRel_KeyboardDegrees(U32 joyBits);
+
+/* Screen-forward world heading from the current camera yaw (3D / exterior). */
 S32 CamRel_CameraForward(S32 betaCam);
+
+/* Iso interiors ignore BetaCam (SetAngleCamera zeroes it). Screen-up is the
+   world (-X,-Z) diagonal — LongProjectPointIso: Yp grows with (X+Z). */
+#define CAMREL_ISO_SCREEN_UP 2560
+
+/* View-forward for locomotion: iso → CAMREL_ISO_SCREEN_UP; 3D → camera yaw.
+   isIso non-zero selects the iso axis (host-tested). */
+S32 CamRel_ViewForward(S32 betaCam, S32 isIso);
 
 /* Stick degrees (atan2 convention: 0=east, 90=north/screen-up) → offset from
    screen-north in engine units, wrapped to 0..4095. Sign matches
