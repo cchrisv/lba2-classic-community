@@ -151,11 +151,24 @@ static S32 s_wantLandCut = 0; /* land into run / roll-out */
 #ifndef MODERN_LEAN_BRAKE
 #define MODERN_LEAN_BRAKE 36
 #endif
-#ifndef MODERN_CAM_LAG_DIV
-#define MODERN_CAM_LAG_DIV 4
+/* Outdoor cam: lock XZ to the hero (classic FollowCam). Integer lag on the
+   target used to freeze mid-catch-up when the hero stopped (dirty check only
+   watched hero pos) — that read as stuttery "catching up". Soften Y and boom
+   with min-step eases instead. */
+#ifndef MODERN_CAM_Y_EASE
+#define MODERN_CAM_Y_EASE 3
+#endif
+#ifndef MODERN_CAM_Y_MIN_STEP
+#define MODERN_CAM_Y_MIN_STEP 4
 #endif
 #ifndef MODERN_BOOM_SPRINT
 #define MODERN_BOOM_SPRINT 700 /* extra boom at full run */
+#endif
+#ifndef MODERN_BOOM_EASE
+#define MODERN_BOOM_EASE 4
+#endif
+#ifndef MODERN_BOOM_MIN_STEP
+#define MODERN_BOOM_MIN_STEP 8
 #endif
 #ifndef MODERN_CAM_DIP_FRAMES
 #define MODERN_CAM_DIP_FRAMES 5
@@ -946,13 +959,33 @@ void Modern_UpdateLook(void) {
     }
 }
 
+static S32 EaseToward(S32 cur, S32 target, S32 div, S32 minStep) {
+    S32 d, step;
+
+    if (div < 1)
+        div = 1;
+    d = target - cur;
+    if (d == 0)
+        return cur;
+    step = d / div;
+    if (step == 0 OR(step > 0 AND step < minStep) OR(step < 0 AND step > -minStep))
+        step = (d > 0) ? minStep : -minStep;
+    if ((d > 0 AND step > d) OR(d < 0 AND step < d))
+        return target;
+    return cur + step;
+}
+
 void Modern_ApplyCamera(void) {
     T_OBJ_3D *hero;
     S32 dirty;
     S32 tx, ty, tz;
+    S32 boomTarget;
     S32 boomExtra;
     S32 viewY;
     S32 dipPitch;
+    S32 inAir;
+    S32 ySettling;
+    S32 boomSettling;
 
     if (!Modern_Active())
         return;
@@ -962,29 +995,34 @@ void Modern_ApplyCamera(void) {
 
     hero = &ListObjet[NumObjFollow].Obj;
 
-    /* Soft lag on camera target XZ. */
+    /* Lock XZ to the hero — same contract as UpdateFollowCameraExt. */
     if (!s_camLagInit) {
         s_camLagX = hero->X;
         s_camLagY = hero->Y;
         s_camLagZ = hero->Z;
         s_camLagInit = 1;
     }
-    s_camLagX += (hero->X - s_camLagX) / MODERN_CAM_LAG_DIV;
-    s_camLagZ += (hero->Z - s_camLagZ) / MODERN_CAM_LAG_DIV;
+    s_camLagX = hero->X;
+    s_camLagZ = hero->Z;
 
-    /* Jump Y-hold: freeze cam Y at takeoff; ease back on land. */
-    if (s_airborne) {
+    /* Jump/fall Y-hold (use classic Jumping/FALLING — s_airborne stays off). */
+    inAir = (Jumping & 1023) OR(ListObjet[NUM_PERSO].WorkFlags & FALLING);
+    if (inAir) {
         if (s_camHoldY == 0)
             s_camHoldY = hero->Y;
         s_camLagY = s_camHoldY;
     } else {
-        s_camLagY += (hero->Y - s_camLagY) / MODERN_CAM_LAG_DIV;
         s_camHoldY = 0;
+        s_camLagY = EaseToward(s_camLagY, hero->Y,
+                               MODERN_CAM_Y_EASE, MODERN_CAM_Y_MIN_STEP);
     }
+    ySettling = (!inAir AND s_camLagY != hero->Y);
 
-    /* Sprint boom kick. */
+    /* Sprint boom — ease so zoom doesn't hitch every speed change. */
     boomExtra = (s_speed * MODERN_BOOM_SPRINT) / (RunCap() + 1);
-    s_boom = s_boomBase + boomExtra;
+    boomTarget = s_boomBase + boomExtra;
+    s_boom = EaseToward(s_boom, boomTarget, MODERN_BOOM_EASE, MODERN_BOOM_MIN_STEP);
+    boomSettling = (s_boom != boomTarget);
 
     /* Landing dip. */
     dipPitch = 0;
@@ -997,7 +1035,7 @@ void Modern_ApplyCamera(void) {
     dirty = s_forceApply
             OR hero->X != s_prevHX OR hero->Y != s_prevHY OR hero->Z != s_prevHZ
             OR s_yaw != s_prevYaw OR s_pitch != s_prevPitch OR s_boom != s_prevBoom
-            OR s_groundSettling OR s_camDip > 0;
+            OR s_groundSettling OR s_camDip > 0 OR ySettling OR boomSettling;
     if (!dirty)
         return;
     s_forceApply = FALSE;
