@@ -97,12 +97,14 @@ void Kbm_Apply(void) {
     memcpy(DefKeys, KbmKeysModern, sizeof(T_DEF_KEY) * MAX_INPUT);
     InitInput();
 
-    /* Modern path owns look + loco. CamRel/FollowCam stay off so they cannot
-       fight the independent yaw. */
+    /* Modern path owns look + loco. CamRel stays off. FollowCamera stays ON
+       only so the classic off-screen CameraCenter(0)/SearchCameraPos snap
+       remains gated outdoors — UpdateFollowCameraExt is skipped while
+       Modern_Active(), so FollowCam does not fight the independent yaw. */
     ModernEnabled = TRUE;
     CamRelEnabled = FALSE;
     IntentLayerEnabled = TRUE;
-    FollowCamera = FALSE;
+    FollowCamera = TRUE;
     FlagMouseCamera = FALSE;
     FlagMouseCameraDrag = FALSE;
 

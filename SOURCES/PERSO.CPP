@@ -2321,7 +2321,8 @@ restartloop:
                  * which is most visible in iso scenes (iso centre shifts with
                  * ModeDesiredX, so hero screen-X tracked the static 539). */
                 if ((Xp<(ClipWindowXMin + 80) OR Xp>(ClipWindowXMax - 100) OR Yp<(80 + ClipWindowYMin) OR Yp>(ClipWindowYMax - 50))
-                        AND !(FollowCamera AND CubeMode == CUBE_EXTERIEUR)) {
+                        AND !(FollowCamera AND CubeMode == CUBE_EXTERIEUR)
+                        AND !(Modern_Active() AND CubeMode == CUBE_EXTERIEUR)) {
                     SaveTimer();
 
                     if (CubeMode == CUBE_INTERIEUR) {
