@@ -103,7 +103,9 @@ static S32 StickPastDeadzone(S16 *outX, S16 *outY) {
         ay = 32767;
     mag2 = ax * ax + ay * ay;
     dz = JoystickDeadzone;
-    return mag2 > dz * dz;
+    /* ApplyStickDirection rejects mag2 < dz², so equality is live there.
+       Match that edge exactly. */
+    return mag2 >= dz * dz;
 }
 
 static S32 EdgeModeBlocks(T_OBJET *ptrobj) {
@@ -122,6 +124,13 @@ static S32 EdgeModeBlocks(T_OBJET *ptrobj) {
     if (ptrobj->WorkFlags & (SKATING | FALLING))
         return TRUE;
     if (ptrobj->WorkFlags & ANIM_MASTER_ROT)
+        return TRUE;
+    /* Equipment (jetpack, protopack, conque, …) still reads I_UP from Input
+       for takeoff / special paths BEFORE CamRel_TryDrive runs. Owning the
+       stick there would strip the digitiser's I_UP and make stick-only
+       jetpack takeoff impossible — the same bug class as ARRIMAGE hover.
+       Same cutoff the intent layer uses (Comportement > C_DISCRET). */
+    if (Comportement > C_DISCRET)
         return TRUE;
     /* DoDir returns before CamRel_TryDrive on ARRIMAGE (jetpack hover). If we
        still claimed the stick, UpdateJoystick would skip digitising it and the

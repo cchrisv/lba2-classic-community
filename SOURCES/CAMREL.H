@@ -14,8 +14,11 @@ extern "C" {
  * forward. Keyboard and D-pad stay body-relative (tank). Off by default so
  * AT-4 and Classic comparisons stay meaningful while this is tuned.
  *
- * Edge modes (climb, jump freeze, vehicles, interiors, cinema) release the
- * stick back to the digitizer so the shipping paths keep working.
+ * Edge modes that release the stick back to the digitiser: interiors, cinema,
+ * climbing, vehicles, equipment (jetpack/protopack/…), jetpack hover
+ * (ARRIMAGE), skating/falling, master-rotation. Mid-jump does NOT release —
+ * it keeps ownership and freezes turn so the digitiser cannot inject tank
+ * LEFT/RIGHT under the hero in the air.
  */
 
 /* Master switch. */

@@ -53,8 +53,9 @@ digitiser and drive the hero from the raw axes ([SOURCES/CAMREL.CPP](../SOURCES/
 the stick's screen-space direction becomes a target heading relative to
 `BetaCam`, the hero turns toward it with the same tight rotational lerp the
 manual camera orbit uses, and deflection walks forward. Keyboard and D-pad stay
-body-relative (tank). Climbing, vehicles, interiors, cinema and jetpack hover
-(`ARRIMAGE`) release the stick back to the digitiser so those shipping paths
+body-relative (tank). Climbing, vehicles, interiors, cinema, equipment modes (jetpack / protopack /
+…) and jetpack hover (`ARRIMAGE`) release the stick back to the digitiser so
+those shipping paths — which still read `I_UP` from Input before camrel runs —
 keep working. Mid-jump **keeps** ownership and freezes turn (matching
 `ManualRealAngle`'s jump freeze) so the digitiser cannot inject tank LEFT/RIGHT
 under the hero in the air. Camera zones keep ownership and use the zone's
