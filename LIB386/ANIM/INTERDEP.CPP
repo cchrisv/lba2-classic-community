@@ -144,13 +144,7 @@ S32 ObjectSetInterDep(T_OBJ_3D *obj) {
     obj->Master = nextFrameData[4];
     obj->NextFrame = nextFrame;
     obj->LastTimer = obj->Time;
-    {
-        /* AnimRate 256 = 1.0; 0 → default. Scales keyframe duration so
-           modern loco can match stride cadence to velocity. */
-        U32 rate = obj->AnimRate ? obj->AnimRate : 256;
-        U32 dur = (U32)(S16)nextFrameData[0];
-        obj->NextTimer = obj->Time + (dur * 256) / rate;
-    }
+    obj->NextTimer = obj->Time + nextFrameData[0];
     memcpy(obj->CurrentFrame,
            ((U8 *)anim + (U64)prevNextOfsFrame + 16),
            4 * size);

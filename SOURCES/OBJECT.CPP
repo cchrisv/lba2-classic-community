@@ -3249,6 +3249,19 @@ void GereObjAnim(U8 numobj) {
     if (APtObj->Obj.Anim.Num != -1) {
         S32 flag = ObjectSetInterDep(&APtObj->Obj);
 
+        /* Modern stride rate: scale the keyframe duration that
+           ObjectSetInterDep just assigned. Kept out of T_OBJ_3D so the
+           savegame native-stride discriminator
+           (sizeof(T_OBJ_3D)-sizeof(CurrentFrame)) stays ABI-stable. */
+        if ((flag & FLAG_FRAME) AND numobj == NUM_PERSO AND Modern_OwnsMotion()) {
+            S32 rate = Modern_AnimRate();
+            if (rate > 0 AND rate != 256) {
+                U32 dur = APtObj->Obj.NextTimer - APtObj->Obj.LastTimer;
+                APtObj->Obj.NextTimer =
+                    APtObj->Obj.LastTimer + (dur * 256) / (U32)rate;
+            }
+        }
+
         if (APtObj->Obj.Master & 1)
             APtObj->WorkFlags |= ANIM_MASTER_ROT;
         else

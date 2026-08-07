@@ -10,7 +10,6 @@
 #include "CONSOLE/CONSOLE.H"
 #include "CAMREL.H" /* CAMREL_ISO_SCREEN_UP */
 #include "EXTRA.H"
-#include "FLOW.H"
 #include "AMBIANCE.H"
 
 #include "3DEXT/VAR_EXT.H"
@@ -296,9 +295,18 @@ static void VelFromFacing(S32 speed, S32 facing, S32 *ox, S32 *oz) {
     *oz = Z0;
 }
 
+static S32 s_dustCool = 0;
+
 static void SpawnDust(S32 x, S32 y, S32 z, S32 beta, S32 big) {
     S32 scale = big ? 1800 : 900;
     S32 n, i;
+    /* Rate-limit: brake/footstep can fire every tick; flooding ListExtra
+       / flows is a common soft-lock / crash path. */
+    if (!big) {
+        if (s_dustCool > 0)
+            return;
+        s_dustCool = 4;
+    }
     /* Small POFs — cheap, always available, read as dust/spark kicks. */
     n = big ? 3 : 1;
     for (i = 0; i < n; i++) {
@@ -308,16 +316,12 @@ static void SpawnDust(S32 x, S32 y, S32 z, S32 beta, S32 big) {
                      big ? 40 : 25, 30,
                      scale, scale / 4, 0, 800, 400);
     }
-    /* Magic-ball flow doubles as a soft puff when the HQR entry exists. */
-    CreateParticleFlow(0, NUM_PERSO, 0, x, y + 10, z, beta, FLOW_MAGIC_BALL);
 }
 
-/* FICHE.CPP — footstep sample bases (interior / exterior). */
-extern U8 BaseLeftStepSound[2];
-
 static void PlayWhoosh(S32 x, S32 y, S32 z) {
-    /* Pitch-shifted step sample — no dedicated whoosh bank required. */
-    HQ_3D_MixSample(BaseLeftStepSound[CubeMode] + 1, 0x1800, 0, 1, x, y, z);
+    /* Reuse sample 0 (safe default) at a higher pitch — avoids depending
+       on footstep bank indices that vary by cube. */
+    HQ_3D_MixSample(0, 0x1800, 0, 1, x, y, z);
 }
 
 /* Soft ease camera yaw toward facing — pure forward only. */
@@ -1088,6 +1092,8 @@ S32 Modern_UpdatePlayer(void *p) {
         s_coyote--;
     if (s_landFrames > 0 AND s_landFrames < 100000)
         s_landFrames++;
+    if (s_dustCool > 0)
+        s_dustCool--;
 
     /* If engine marked FALLING but we still have coyote / were grounded,
        keep ownership and allow buffered jump. */
@@ -1189,7 +1195,6 @@ S32 Modern_UpdatePlayer(void *p) {
             s_animRate = 160;
         if (s_animRate > 320)
             s_animRate = 320;
-        ptrobj->Obj.AnimRate = (U32)s_animRate;
 
         pureForward = !fromStick && keyDeg == 90;
         LakituAssist(pureForward);
@@ -1216,7 +1221,6 @@ S32 Modern_UpdatePlayer(void *p) {
         else
             InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
         s_animRate = 200;
-        ptrobj->Obj.AnimRate = (U32)s_animRate;
         s_wasMoving = 1;
         s_idleFrames = 0;
         UpdateLean();
@@ -1228,7 +1232,6 @@ S32 Modern_UpdatePlayer(void *p) {
     IntegrateGround(0, s_facing, 0, 0, 0);
     ptrobj->Obj.Beta = s_facing;
     s_animRate = 256;
-    ptrobj->Obj.AnimRate = 256;
 
     if (s_speed < 8) {
         s_speed = 0;
