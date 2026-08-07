@@ -18,7 +18,8 @@ extern "C" {
  *   Q / E              strafe without changing facing
  *   Mouse / right stick  free look
  *   Shift              hold to run (Sportif File3D sync for scripts)
- *   Space              jump (classic SAUTE Y + grounded XZ momentum)
+ *   Space              jump (variable height; coyote + buffer); mid-air = dive
+ *   Ctrl               ground dive / long-jump at speed
  *
  * Off by default. `kbm 1` turns this on.
  */
@@ -34,8 +35,7 @@ S32 Modern_OwnsLeftStick(void);
 /* TRUE when the velocity layer should override hero Nxw/Nyw/Nzw this tick. */
 S32 Modern_OwnsMotion(void);
 
-/* TRUE when modern owns vertical. Currently always FALSE — classic SAUTE /
-   FALLING own Y until custom air physics is re-tuned. */
+/* TRUE when modern owns vertical (airborne custom vy). */
 S32 Modern_OwnsAir(void);
 
 /* Playback rate for hero anim (256 = 1.0). 0 treated as 256 by callers. */

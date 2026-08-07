@@ -72,6 +72,8 @@ static S32 s_camHoldY = 0;
 static S32 s_camDip = 0;
 static S32 s_boomBase = 11000;
 static S32 s_wantLandCut = 0; /* land into run / roll-out */
+static S32 s_landLock = 0;    /* frames after land: block coyote re-entry */
+static S32 s_airFrames = 0;   /* frames airborne (guards false early land) */
 
 /* Tunables — world units per ~16 ms sim tick.
    Outdoor caps keep Odyssey momentum; indoor caps stay near classic brick
@@ -151,15 +153,30 @@ static S32 s_wantLandCut = 0; /* land into run / roll-out */
 #ifndef MODERN_LEAN_BRAKE
 #define MODERN_LEAN_BRAKE 36
 #endif
-/* Outdoor cam: lock XZ to the hero (classic FollowCam). Integer lag on the
-   target used to freeze mid-catch-up when the hero stopped (dirty check only
-   watched hero pos) — that read as stuttery "catching up". Soften Y and boom
-   with min-step eases instead. */
+/* Outdoor cam: soft XZ lag (min-step ease + dirty while settling). */
+#ifndef MODERN_CAM_XZ_EASE
+#define MODERN_CAM_XZ_EASE 6
+#endif
+#ifndef MODERN_CAM_XZ_MIN_STEP
+#define MODERN_CAM_XZ_MIN_STEP 2
+#endif
 #ifndef MODERN_CAM_Y_EASE
 #define MODERN_CAM_Y_EASE 3
 #endif
 #ifndef MODERN_CAM_Y_MIN_STEP
 #define MODERN_CAM_Y_MIN_STEP 4
+#endif
+#ifndef MODERN_LAND_LOCK_FRAMES
+#define MODERN_LAND_LOCK_FRAMES 10
+#endif
+#ifndef MODERN_AIR_LAND_MIN_FRAMES
+#define MODERN_AIR_LAND_MIN_FRAMES 4
+#endif
+#ifndef MODERN_JUMP_VY_IN
+#define MODERN_JUMP_VY_IN 95
+#endif
+#ifndef MODERN_JUMP_VY_RUN_IN
+#define MODERN_JUMP_VY_RUN_IN 115
 #endif
 #ifndef MODERN_BOOM_SPRINT
 #define MODERN_BOOM_SPRINT 700 /* extra boom at full run */
@@ -329,19 +346,26 @@ static void VelFromFacing(S32 speed, S32 facing, S32 *ox, S32 *oz) {
 static S32 s_dustCool = 0;
 
 static void SpawnDust(S32 x, S32 y, S32 z, S32 beta, S32 big) {
-    /* Dust POF spawn stays off — InitExtraPof from the loco tick was a
-       soft-lock / crash suspect and isn't needed for feel tuning. */
-    (void)x;
-    (void)y;
-    (void)z;
-    (void)beta;
-    (void)big;
+    S32 scale = big ? 1600 : 800;
+    if (s_dustCool > 0 AND !big)
+        return;
+    s_dustCool = big ? 8 : 6;
+    InitExtraPof(x, y + 20, z, 0,
+                 (128 * MUL_ANGLE),
+                 Wrap4096(beta),
+                 big ? 35 : 22, 28,
+                 scale, scale / 4, 0, 700, 350);
+    if (big) {
+        InitExtraPof(x, y + 20, z, 0,
+                     (128 * MUL_ANGLE) + 40,
+                     Wrap4096(beta + 700),
+                     30, 28,
+                     scale / 2, scale / 6, 0, 600, 300);
+    }
 }
 
 static void PlayWhoosh(S32 x, S32 y, S32 z) {
-    (void)x;
-    (void)y;
-    (void)z;
+    HQ_3D_MixSample(0, 0x1600, 0, 1, x, y, z);
 }
 
 static S32 WalkCap(void) {
@@ -380,57 +404,84 @@ static void LakituAssist(S32 pureForward) {
 }
 
 static void UpdateLean(void) {
-    /* Display lean deferred — keep Obj.Alpha/Gamma at classic 0 until the
-       feel pass is solid (Patch_Alpha is strict about hero Alpha). */
-    s_leanAlpha = 0;
-    s_leanGamma = 0;
+    S32 targetA = 0, targetG = 0;
+    S32 turnLean;
+    S32 walkCap = WalkCap();
+    S32 runCap = RunCap();
+
+    if (s_braking)
+        targetA = -MODERN_LEAN_BRAKE;
+    else if (s_speed > walkCap)
+        targetA = ((s_speed - walkCap) * MODERN_LEAN_SPRINT)
+                  / (runCap - walkCap + 1);
+
+    turnLean = (s_betaVel * s_speed) / (MODERN_LEAN_TURN * 64);
+    targetG = Clamp32(turnLean, -100, 100);
+
+    /* Display-only offsets restored after ObjectDisplay. */
+    s_leanAlpha += (targetA - s_leanAlpha) / 3;
+    s_leanGamma += (targetG - s_leanGamma) / 3;
+}
+
+static S32 JumpVy(S32 runBoost) {
+    S32 vy;
+    if (CubeMode == CUBE_EXTERIEUR)
+        vy = runBoost ? MODERN_JUMP_VY_RUN : MODERN_JUMP_VY;
+    else
+        vy = runBoost ? MODERN_JUMP_VY_RUN_IN : MODERN_JUMP_VY_IN;
+    if (s_landFrames > 0 AND s_landFrames < MODERN_LAND_CHAIN_FRAMES)
+        vy = (vy * MODERN_JUMP_CHAIN_MULT) >> 8;
+    return vy;
 }
 
 static void StartJump(T_OBJET *ptrobj, S32 fromDive) {
+    S32 runBoost;
+
     if (Pushing OR FlagClimbing)
         return;
 
-    /* Classic SAUTE owns vertical (ANIM_MASTER_GRAVITY / FALLING). Custom
-       vy + clearing FALLING caused outdoor land→coyote→airborne→RIEN loops
-       and indoor float. Grounded XZ momentum resumes after the jump anim. */
-    (void)fromDive;
-    s_airborne = 0;
-    s_vy = 0;
-    s_cutJump = 0;
+    /* Custom air Y + preserved XZ momentum. Land contract: never re-arm coyote
+       on land; s_landLock blocks FALLING/airborne re-entry loops. */
+    runBoost = (s_speed >= (RunCap() * 3) / 4);
+    s_vy = fromDive ? MODERN_DIVE_VY : JumpVy(runBoost);
+    s_airborne = 1;
+    s_airFrames = 0;
+    s_cutJump = fromDive ? 1 : 0;
     s_coyote = 0;
     s_jumpBuf = 0;
-    s_diving = 0;
+    s_diving = fromDive ? 1 : 0;
     s_wantLandCut = 0;
-    /* Kill horizontal carry into the jump so SAUTE root-motion isn't
-       doubled by leftover s_vx/s_vz after the anim ends. */
-    s_vx = 0;
-    s_vz = 0;
-    s_speed = 0;
-    s_betaVel = 0;
+    s_landLock = 0;
+    if (fromDive) {
+        S32 dx, dz;
+        s_speed = MODERN_DIVE_SPEED;
+        if (CubeMode != CUBE_EXTERIEUR)
+            s_speed = (MODERN_DIVE_SPEED * MODERN_RUN_CAP_IN) / (MODERN_RUN_CAP + 1);
+        VelFromFacing(s_speed, s_facing, &dx, &dz);
+        s_vx = dx;
+        s_vz = dz;
+    }
     Jumping = DO_NORMAL_JUMP;
 
-    if (ptrobj->GenAnim == GEN_ANIM_MARCHE) {
-        if (ptrobj->WorkFlags & LEFT_JUMP) {
-            Jumping = DO_LEFT_JUMP;
+    if (fromDive)
+        InitAnim(GEN_ANIM_ESQUIVE_AVANT, ANIM_THEN, NUM_PERSO);
+    else if (ptrobj->GenAnim == GEN_ANIM_MARCHE) {
+        if (ptrobj->WorkFlags & LEFT_JUMP)
             InitAnim(GEN_ANIM_SAUTE_GAUCHE, ANIM_THEN, NUM_PERSO);
-        } else if (ptrobj->WorkFlags & RIGHT_JUMP) {
-            Jumping = DO_RIGHT_JUMP;
+        else if (ptrobj->WorkFlags & RIGHT_JUMP)
             InitAnim(GEN_ANIM_SAUTE_DROIT, ANIM_THEN, NUM_PERSO);
-        } else {
-            Jumping = DO_NORMAL_JUMP;
+        else
             InitAnim(GEN_ANIM_SAUTE, ANIM_THEN, NUM_PERSO);
-        }
-    } else {
-        Jumping = DO_NORMAL_JUMP;
+    } else
         InitAnim(GEN_ANIM_SAUTE, ANIM_THEN, NUM_PERSO);
-    }
 
+    SpawnDust(ptrobj->Obj.X, ptrobj->Obj.Y, ptrobj->Obj.Z, s_facing, fromDive);
+    PlayWhoosh(ptrobj->Obj.X, ptrobj->Obj.Y, ptrobj->Obj.Z);
     s_camHoldY = ptrobj->Obj.Y;
     LastJoyFlag = FALSE;
 }
 
 static void StartDive(T_OBJET *ptrobj) {
-    /* Dive uses the same classic jump path until custom air Y is solid. */
     StartJump(ptrobj, TRUE);
 }
 
@@ -441,9 +492,6 @@ static void TryJumpAndDive(T_OBJET *ptrobj) {
     S32 divePressed = diveKey && !s_prevDiveKey;
     S32 canJump;
 
-    /* After a dialogue modal, Space is often still down (player was skipping
-       lines). Sync the edge latch so we don't fire a jump the first frame
-       ownership returns — that InitAnim(SAUTE) during Dial teardown crashed. */
     if (FlagAnimWhoSpeak) {
         s_prevJumpKey = jumpKey ? 1 : 0;
         s_prevDiveKey = diveKey ? 1 : 0;
@@ -460,17 +508,25 @@ static void TryJumpAndDive(T_OBJET *ptrobj) {
     if (s_jumpBuf > 0)
         s_jumpBuf--;
 
-    if (jumpPressed)
+    if (jumpPressed) {
+        if (s_airborne AND !s_diving AND s_airFrames >= MODERN_AIR_LAND_MIN_FRAMES) {
+            StartDive(ptrobj);
+            return;
+        }
         s_jumpBuf = MODERN_JUMP_BUF_FRAMES;
+    }
 
-    /* Mid-air dive / ground dive wait for classic-air ownership. */
-    (void)divePressed;
+    if (divePressed AND !s_airborne AND s_landLock == 0
+            AND s_speed >= WalkCap()) {
+        StartDive(ptrobj);
+        return;
+    }
 
-    canJump = (((!(ptrobj->WorkFlags & FALLING) AND !(Jumping & 1023))
-                OR s_coyote > 0)
-               AND !(ptrobj->FlagAnim == ANIM_ALL_THEN
-                         OR ptrobj->FlagAnim == ANIM_FINAL)
-               AND !Pushing AND !FlagClimbing);
+    canJump = ((!s_airborne AND s_landLock == 0) OR s_coyote > 0)
+              AND !(ptrobj->FlagAnim == ANIM_ALL_THEN
+                        OR ptrobj->FlagAnim == ANIM_FINAL)
+              AND !Pushing AND !FlagClimbing
+              AND !s_diving;
 
     if (canJump AND s_jumpBuf > 0) {
         StartJump(ptrobj, FALSE);
@@ -582,7 +638,6 @@ static void IntegrateGround(S32 hasMove, S32 targetFacing, S32 stickMag,
     s_vz = dz;
 }
 
-#if 0 /* Custom air integrator — re-enable with Modern_OwnsAir() */
 static void IntegrateAir(S32 hasMove, S32 targetFacing, S32 stickMag) {
     S32 want, dx, dz, ax, az, err, angCap;
 
@@ -620,7 +675,6 @@ static void IntegrateAir(S32 hasMove, S32 targetFacing, S32 stickMag) {
     }
     s_vy -= MODERN_GRAVITY;
 }
-#endif
 
 /* ------------------------------------------------------------------ API */
 
@@ -643,8 +697,7 @@ S32 Modern_OwnsMotion(void) {
 }
 
 S32 Modern_OwnsAir(void) {
-    /* Custom air Y override off — classic SAUTE/FALLING owns vertical. */
-    return FALSE;
+    return Modern_OwnsMotion() AND s_airborne;
 }
 
 S32 Modern_AnimRate(void) {
@@ -664,55 +717,100 @@ void Modern_ApplyMotion(S32 oldx, S32 oldy, S32 oldz,
     if (!Modern_OwnsMotion())
         return;
 
-    /* XZ momentum only. Never touch Y — SAUTE / FALLING / stairs own it.
-       Skip XZ while FALLING/jump anim so classic landing stays intact. */
-    (void)oldy;
-    (void)ny;
-    if ((ListObjet[NUM_PERSO].WorkFlags & FALLING) OR(Jumping & 1023))
-        return;
-
+    /* Feed XZ from velocity. Airborne also owns Y (after classic FALLING). */
     *nx = oldx + s_vx;
     *nz = oldz + s_vz;
+    if (s_airborne)
+        *ny = oldy + s_vy;
+    else
+        (void)ny;
 }
 
 void Modern_MotionResult(S32 dx, S32 dy, S32 dz) {
     if (!Modern_OwnsMotion())
         return;
 
-    /* Wall: proposed vx but no X progress → kill that component. */
     if (s_vx != 0 AND dx == 0)
         s_vx = 0;
     if (s_vz != 0 AND dz == 0)
         s_vz = 0;
 
-    if (!(ListObjet[NUM_PERSO].WorkFlags & FALLING) AND !(Jumping & 1023)) {
-        if (dy < 0 AND s_coyote == 0)
-            s_coyote = MODERN_COYOTE_FRAMES;
+    if (s_airborne) {
+        /* Floor: descending but Y blocked. Guard takeoff with air-frame count. */
+        if (s_vy < 0 AND dy >= 0
+                AND s_airFrames >= MODERN_AIR_LAND_MIN_FRAMES) {
+            S32 fallDist = -s_vy;
+            if (StartYFalling > 0)
+                fallDist = StartYFalling - ListObjet[NUM_PERSO].Obj.Y;
+            Modern_OnLand(fallDist > 1 ? fallDist : 1);
+            ListObjet[NUM_PERSO].WorkFlags &= ~FALLING;
+            StartYFalling = 0;
+        } else if (s_vy > 0 AND dy <= 0 AND dy < s_vy) {
+            s_vy = 0;
+        }
+    } else if (s_landLock == 0 AND dy < 0 AND s_coyote == 0) {
+        s_coyote = MODERN_COYOTE_FRAMES;
     }
 
-    /* Refresh speed from surviving horizontal velocity. */
     if (s_vx OR s_vz)
         s_speed = (S32)sqrtf((float)s_vx * (float)s_vx
                              + (float)s_vz * (float)s_vz);
-    else if (!s_wasMoving)
+    else if (!s_airborne AND !s_wasMoving)
         s_speed = 0;
 }
 
 S32 Modern_OnLand(S32 fallDist) {
+    T_OBJET *ptrobj;
+    S32 moving;
+
     if (!Modern_OwnsMotion())
         return FALSE;
 
-    /* Classic ReceptionObj owns land anims while custom air Y is off.
-       Only reset modern state + optional land-into-run cut. */
+    /* MotionResult and ReceptionObj can both see the same landing — only
+       handle once. Returning TRUE skips classic's second InitAnim. */
+    if (!s_airborne AND s_landLock > 0)
+        return TRUE;
+
+    ptrobj = &ListObjet[NUM_PERSO];
     s_airborne = 0;
+    s_airFrames = 0;
     s_vy = 0;
     s_diving = 0;
     Jumping = FALSE;
     s_landFrames = 1;
-    s_coyote = 0; /* never re-arm coyote on land — that looped RIEN outdoors */
+    s_coyote = 0; /* never re-arm coyote on land */
+    s_landLock = MODERN_LAND_LOCK_FRAMES;
     s_camDip = (fallDist > 1) ? MODERN_CAM_DIP_FRAMES : 0;
-    s_wantLandCut = (Input & (I_UP | I_DOWN | I_LEFT | I_RIGHT)) ? 1 : 0;
-    return FALSE;
+    s_camHoldY = 0;
+
+    SpawnDust(ptrobj->Obj.X, ptrobj->Obj.Y, ptrobj->Obj.Z, s_facing,
+              fallDist >= 8 * SIZE_BRICK_Y);
+
+    if (fallDist >= 8 * SIZE_BRICK_Y)
+        return FALSE;
+
+    moving = (Input & (I_UP | I_DOWN | I_LEFT | I_RIGHT)) != 0;
+
+    if (s_speed >= WalkCap() AND moving) {
+        InitAnim(GEN_ANIM_ESQUIVE_AVANT, ANIM_THEN, NUM_PERSO);
+        s_wantLandCut = 1;
+        return TRUE;
+    }
+
+    if (s_speed > 16 AND moving) {
+        InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
+        s_wantLandCut = 1;
+        return TRUE;
+    }
+
+    if (fallDist > 1) {
+        InitAnim(GEN_ANIM_RECEPTION, ANIM_ALL_THEN, NUM_PERSO);
+        s_wantLandCut = moving ? 1 : 0;
+        return TRUE;
+    }
+    InitAnim(GEN_ANIM_RIEN, ANIM_REPEAT, NUM_PERSO);
+    s_wantLandCut = 0;
+    return TRUE;
 }
 
 void Modern_OnFootstep(S32 x, S32 y, S32 z) {
@@ -769,6 +867,8 @@ void Modern_SyncFromWorld(void) {
     s_camDip = 0;
     s_motionActive = 0;
     s_wantLandCut = 0;
+    s_landLock = 0;
+    s_airFrames = 0;
     s_wasOwnable = 0;
     s_lookRelative = 0;
 }
@@ -792,6 +892,10 @@ void Modern_OnDialogueBegin(void) {
     s_jumpBuf = 0;
     s_jumpHeld = 0;
     s_motionActive = 0;
+    s_airborne = 0;
+    s_airFrames = 0;
+    s_vy = 0;
+    s_diving = 0;
     s_wasOwnable = 0;
 }
 
@@ -995,18 +1099,20 @@ void Modern_ApplyCamera(void) {
 
     hero = &ListObjet[NumObjFollow].Obj;
 
-    /* Lock XZ to the hero — same contract as UpdateFollowCameraExt. */
     if (!s_camLagInit) {
         s_camLagX = hero->X;
         s_camLagY = hero->Y;
         s_camLagZ = hero->Z;
         s_camLagInit = 1;
     }
-    s_camLagX = hero->X;
-    s_camLagZ = hero->Z;
 
-    /* Jump/fall Y-hold (use classic Jumping/FALLING — s_airborne stays off). */
-    inAir = (Jumping & 1023) OR(ListObjet[NUM_PERSO].WorkFlags & FALLING);
+    s_camLagX = EaseToward(s_camLagX, hero->X,
+                           MODERN_CAM_XZ_EASE, MODERN_CAM_XZ_MIN_STEP);
+    s_camLagZ = EaseToward(s_camLagZ, hero->Z,
+                           MODERN_CAM_XZ_EASE, MODERN_CAM_XZ_MIN_STEP);
+
+    inAir = s_airborne OR(Jumping & 1023)
+            OR(ListObjet[NUM_PERSO].WorkFlags & FALLING);
     if (inAir) {
         if (s_camHoldY == 0)
             s_camHoldY = hero->Y;
@@ -1016,7 +1122,8 @@ void Modern_ApplyCamera(void) {
         s_camLagY = EaseToward(s_camLagY, hero->Y,
                                MODERN_CAM_Y_EASE, MODERN_CAM_Y_MIN_STEP);
     }
-    ySettling = (!inAir AND s_camLagY != hero->Y);
+    ySettling = (!inAir AND s_camLagY != hero->Y)
+                OR(s_camLagX != hero->X) OR(s_camLagZ != hero->Z);
 
     /* Sprint boom — ease so zoom doesn't hitch every speed change. */
     boomExtra = (s_speed * MODERN_BOOM_SPRINT) / (RunCap() + 1);
@@ -1110,23 +1217,19 @@ S32 Modern_UpdatePlayer(void *p) {
 
     if (s_coyote > 0)
         s_coyote--;
+    if (s_landLock > 0)
+        s_landLock--;
     if (s_landFrames > 0 AND s_landFrames < 100000)
         s_landFrames++;
     if (s_dustCool > 0)
         s_dustCool--;
+    if (s_airborne AND s_airFrames < 100000)
+        s_airFrames++;
 
     TryJumpAndDive(ptrobj);
 
-    /* Mid-jump / fall: classic owns displacement; don't overwrite anims. */
-    if (InJumpAnim(ptrobj) OR(ptrobj->WorkFlags & FALLING)) {
-        LastJoyFlag = FALSE;
-        UpdateLean();
-        return TRUE;
-    }
-
-    /* Uninterruptible reception / special — keep ownership + motion. */
-    if (ptrobj->FlagAnim == ANIM_ALL_THEN OR ptrobj->FlagAnim == ANIM_FINAL) {
-        /* Landing flow: cut RECEPTION into MARCHE when input held. */
+    if (!s_airborne
+            AND(ptrobj->FlagAnim == ANIM_ALL_THEN OR ptrobj->FlagAnim == ANIM_FINAL)) {
         if ((ptrobj->GenAnim == GEN_ANIM_RECEPTION
                  OR ptrobj->GenAnim == GEN_ANIM_ESQUIVE_AVANT)
                 AND(Input & (I_UP | I_DOWN | I_LEFT | I_RIGHT))
@@ -1139,9 +1242,8 @@ S32 Modern_UpdatePlayer(void *p) {
         return TRUE;
     }
 
-    /* Attack holds body — don't fight weapon anims with MARCHE. */
     attacking = (Input & I_THROW) != 0;
-    if (attacking AND(PtrComportement->Flags & CF_WEAPON)) {
+    if (attacking AND(PtrComportement->Flags & CF_WEAPON) AND !s_airborne) {
         LastJoyFlag = TRUE;
         UpdateLean();
         return TRUE;
@@ -1153,7 +1255,7 @@ S32 Modern_UpdatePlayer(void *p) {
         strafeL = 0;
         strafeR = 0;
     }
-    strafe = (strafeL OR strafeR);
+    strafe = (strafeL OR strafeR) AND !s_airborne;
 
     keyDeg = CamRel_KeyboardDegrees(Input & (I_UP | I_DOWN | I_LEFT | I_RIGHT));
     fromStick = StickPastDeadzone(&lx, &ly);
@@ -1174,8 +1276,23 @@ S32 Modern_UpdatePlayer(void *p) {
     moveYaw = (CubeMode == CUBE_EXTERIEUR) ? s_yaw : MODERN_ISO_FORWARD;
     runHeld = ShiftDown() OR(s_speed > (WalkCap() + RunCap()) / 2);
 
-    /* File3D visual swap from actual speed / Shift. */
-    SyncRunFile3D(ShiftDown() OR s_speed >= (WalkCap() * 5) / 4);
+    if (!s_airborne)
+        SyncRunFile3D(ShiftDown() OR s_speed >= (WalkCap() * 5) / 4);
+
+    if (s_airborne) {
+        if (hasCamMove)
+            IntegrateAir(1, CamRel_TargetBeta(moveYaw, deg), stickMag);
+        else
+            IntegrateAir(0, s_facing, 0);
+        ptrobj->Obj.Beta = s_facing;
+        if (!InJumpAnim(ptrobj) AND ptrobj->GenAnim != GEN_ANIM_TOMBE
+                AND ptrobj->GenAnim != GEN_ANIM_ESQUIVE_AVANT)
+            InitAnim(GEN_ANIM_TOMBE, ANIM_TEMPO, NUM_PERSO);
+        s_animRate = 256;
+        UpdateLean();
+        LastJoyFlag = TRUE;
+        return TRUE;
+    }
 
     if (hasCamMove) {
         target = CamRel_TargetBeta(moveYaw, deg);

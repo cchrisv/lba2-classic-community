@@ -4991,7 +4991,19 @@ S32 AffOneObject(T_SORT *pt) {
             SetClip(0, 0, ModeDesiredX - 1, FlagWater);
         }
 
-        aff = ObjectDisplay(&ptrobj->Obj);
+        /* Odyssey lean: display-only Alpha/Gamma, restored immediately so
+           Patch_Alpha never sees a non-zero lean on the hero Obj. */
+        if (numobj == NUM_PERSO AND Modern_OwnsMotion()) {
+            S32 saveA = ptrobj->Obj.Alpha;
+            S32 saveG = ptrobj->Obj.Gamma;
+            ptrobj->Obj.Alpha = saveA + Modern_LeanAlpha();
+            ptrobj->Obj.Gamma = saveG + Modern_LeanGamma();
+            aff = ObjectDisplay(&ptrobj->Obj);
+            ptrobj->Obj.Alpha = saveA;
+            ptrobj->Obj.Gamma = saveG;
+        } else {
+            aff = ObjectDisplay(&ptrobj->Obj);
+        }
 
         if (aff) /* objet pas tout clippé */
         {

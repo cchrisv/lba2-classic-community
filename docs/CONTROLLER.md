@@ -81,10 +81,11 @@ see a coherent `Comportement`.
 |-------|--------|
 | W / A / S / D | Camera-relative move with momentum; face move direction (analog stick magnitude scales speed) |
 | Q / E | Strafe left / right (facing unchanged) |
-| Mouse / trackpad | Free look (orbit + tilt); soft yaw assist on pure W; cam locks XZ to hero, eases Y/boom |
+| Mouse / trackpad | Free look (orbit + tilt); soft yaw assist on pure W; soft XZ lag + jump Y-hold + sprint boom |
 | Shift | Hold to run (soft speed cap + Sportif File3D) |
 | LMB or Alt | Attack |
-| Space | Jump (classic SAUTE arc; coyote + buffer on takeoff) |
+| Space | Jump (hold for height; coyote + buffer); mid-air = dive |
+| Ctrl | Ground dive / long-jump at speed |
 | F | Talk / search |
 | Tab or I | Inventory |
 | H | Holomap |
