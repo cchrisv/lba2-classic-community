@@ -84,8 +84,7 @@ see a coherent `Comportement`.
 | Mouse / trackpad | Free look (orbit + tilt); soft follow only on pure W; camera lags + holds Y in air |
 | Shift | Hold to run (soft speed cap + Sportif File3D) |
 | LMB or Alt | Attack |
-| Space | Jump (hold for height; coyote + buffer); mid-air = dive |
-| Ctrl | Ground dive / long-jump at speed |
+| Space | Jump (classic SAUTE arc; coyote + buffer on takeoff) |
 | F | Talk / search |
 | Tab or I | Inventory |
 | H | Holomap |

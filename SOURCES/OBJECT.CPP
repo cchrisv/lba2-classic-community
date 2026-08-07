@@ -3561,17 +3561,9 @@ void DoAnim(U8 numobj) {
         validepos = FALSE;
     }
 
-    /* Odyssey velocity layer: modern owns hero displacement. Applies after
-       FALLING so air control is not frozen to OldX/OldZ. */
-    if (numobj == NUM_PERSO AND Modern_OwnsMotion()) {
+    /* Odyssey velocity layer: modern owns grounded XZ. Never clears FALLING. */
+    if (numobj == NUM_PERSO AND Modern_OwnsMotion())
         Modern_ApplyMotion(OldX, OldY, OldZ, &Nxw, &Nyw, &Nzw);
-        if (Modern_OwnsAir()) {
-            /* Keep classic FALLING from re-freezing XZ next lines; landing
-               still detected via brick collision → ReceptionObj / MotionResult. */
-            APtObj->WorkFlags &= ~FALLING;
-            validepos = FALSE;
-        }
-    }
 
     /*──────────────────────────────────────────────────────────────────────────*/
     /* test CodeJeu Water, Electric And Roller  */
@@ -4999,19 +4991,7 @@ S32 AffOneObject(T_SORT *pt) {
             SetClip(0, 0, ModeDesiredX - 1, FlagWater);
         }
 
-        /* Odyssey lean: display-only Alpha/Gamma. Restored immediately so the
-           Patch_Alpha assert in PERSO never sees a non-zero lean. */
-        if (numobj == NUM_PERSO AND Modern_OwnsMotion()) {
-            S32 saveA = ptrobj->Obj.Alpha;
-            S32 saveG = ptrobj->Obj.Gamma;
-            ptrobj->Obj.Alpha = saveA + Modern_LeanAlpha();
-            ptrobj->Obj.Gamma = saveG + Modern_LeanGamma();
-            aff = ObjectDisplay(&ptrobj->Obj);
-            ptrobj->Obj.Alpha = saveA;
-            ptrobj->Obj.Gamma = saveG;
-        } else {
-            aff = ObjectDisplay(&ptrobj->Obj);
-        }
+        aff = ObjectDisplay(&ptrobj->Obj);
 
         if (aff) /* objet pas tout clippé */
         {
