@@ -9,6 +9,12 @@
 #include <SYSTEM/LOGPRINT.H>
 #include <SYSTEM/WINDOW.H>
 
+#ifdef USE_GPURENDERER
+#include <GL/RENDER_GL.H>
+extern S32 GPURendererActive;
+extern S32 DisplayTexFilter;
+#endif
+
 #include <SDL3/SDL.h>
 #include <assert.h>
 #include <cstdlib>
@@ -57,6 +63,10 @@ static StagingBuffer s_glStaging = {NULL, 0, 0};
 // --- Private functions -------------------------------------------------------
 static void PresentFrame();
 static void PostPresent();
+
+const U32 *GL_GetPaletteLUT(void) {
+    return paletteLUT;
+}
 
 static void RebuildPaletteLUT() {
     if (!sdlPalette) {
@@ -323,6 +333,67 @@ static void CommitPresentTarget(void *pixels, U32 pitch) {
     UnlockAndPresentRendererTexture();
 }
 
+#ifdef USE_GPURENDERER
+/* OpenGL 2.1 / GLES 2.0 3D world renderer present path (#457). Distinct from the
+   P3 GpuPresent composition path: when GPURendererActive the 2D overlay is
+   composited through GL_Present on top of the 3D FBO. */
+static bool PresentFrameGpuRenderer(void) {
+    if (!GPURendererActive)
+        return false;
+
+    /* Begin new GL frame: clear depth buffer before any 3D drawing. */
+    GL_BeginFrame();
+
+    /* GL path: convert 8-bit → ARGB on CPU, then upload via GL texture
+       with optional bilinear filtering. The palette conversion is the
+       same work as the SDL path; the difference is GL handles the
+       upscale filtering. */
+    static U32 *s_glyStaging = NULL;
+    static U32 s_glyStagingSize = 0;
+    U32 needed = ModeDesiredX * ModeDesiredY;
+    if (s_glyStagingSize < needed) {
+        free(s_glyStaging);
+        s_glyStaging = (U32 *)malloc(needed * sizeof(U32));
+        s_glyStagingSize = s_glyStaging ? needed : 0;
+    }
+    if (s_glyStaging == NULL) {
+        return true;
+    }
+
+    /* Palette index 0 is the transparent colour: the 3D FBO content
+       shows through wherever the 2D overlay has index 0.  Force alpha
+       to 0 so those pixels are fully transparent when composited. */
+    paletteLUT[0] &= 0x00FFFFFF;
+
+    U8 *logMem = (U8 *)Log;
+    for (U32 y = 0; y < ModeDesiredY; ++y) {
+        U8 *srcRow = logMem + y * ModeDesiredX;
+        U32 *dstRow = s_glyStaging + y * ModeDesiredX;
+        for (U32 x = 0; x < ModeDesiredX; ++x) {
+            dstRow[x] = paletteLUT[srcRow[x]];
+        }
+    }
+
+    /* Overlay callbacks (console overlay, etc.) */
+    if (s_prePresent || s_overlayPrePresent) {
+        static U8 paletteRgb[256 * 3];
+        for (int i = 0; i < 256; i++) {
+            U32 c = paletteLUT[i];
+            paletteRgb[i * 3 + 0] = (U8)(c >> 16);
+            paletteRgb[i * 3 + 1] = (U8)(c >> 8);
+            paletteRgb[i * 3 + 2] = (U8)(c);
+        }
+        if (s_prePresent)
+            s_prePresent(s_glyStaging, ModeDesiredX * 4, ModeResX, ModeResY, paletteRgb);
+        if (s_overlayPrePresent)
+            s_overlayPrePresent(s_glyStaging, ModeDesiredX * 4, ModeResX, ModeResY, paletteRgb);
+    }
+
+    GL_Present(s_glyStaging, ModeDesiredX * 4, ModeDesiredX, ModeDesiredY, DisplayTexFilter);
+    return true;
+}
+#endif
+
 /* The CPU resolve + CPU overlays, into an ARGB target. Unchanged from what the
    engine has always done, and still the reference every GPU frame is measured
    against (§10, §11.12). */
@@ -385,6 +456,11 @@ static void PresentFrame() {
        somewhere to actually occur. */
     GpuPresent_ServiceRecovery();
 
+#ifdef USE_GPURENDERER
+    if (PresentFrameGpuRenderer())
+        return;
+#endif
+
     if (GpuPresent_IsGpuPresenting(GpuPresent_Current())) {
         if (Window_GlPresentFrame(Log, paletteLUT))
             return;
@@ -424,6 +500,10 @@ void HandleEventsVideo(const void *event) {
     default:
         break;
     }
+}
+
+void PresentCurrentFrame(void) {
+    PresentFrame();
 }
 
 // =============================================================================

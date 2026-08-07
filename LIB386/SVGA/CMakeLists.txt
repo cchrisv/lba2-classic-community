@@ -15,6 +15,9 @@ add_library(svg ${SOURCES_FILES} ${SOURCES_FILES_ASM})
 # the executable rather than layered.
 target_link_libraries(svg PUBLIC sys ${LBA2_SDL3_TARGET})
 target_compile_definitions(svg PRIVATE SDL_DISABLE_OLD_NAMES)
+if(GPURENDERER)
+    target_compile_definitions(svg PRIVATE USE_GPURENDERER)
+endif()
 
 # Configure all ASM files to be recognized as such (workaround for bug where .ASM uppercase extension is not recognized)
 # foreach (FILE_ASM IN LISTS SOURCES_FILES_ASM)
