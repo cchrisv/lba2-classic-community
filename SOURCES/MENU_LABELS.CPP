@@ -202,4 +202,29 @@ const struct MenuLabelRow LocalizedMenuLabels[MENU_LABEL_COUNT] = {
       "Personalizado",
       "Personalizzato",
       "Personalizado"}},
+    /* Toon filter row. The third state is not a value but an explanation: the
+       filter is a GPU present pass, so with that path inactive the setting is
+       still remembered and still saved, it simply cannot draw -- and a row that
+       said "OFF" there would be describing the wrong thing. */
+    {MENU_LABEL_TOON_ON,
+     {"Toon filter ON",
+      "Filtre toon ON",
+      "Toon-Filter EIN",
+      "Filtro toon ON",
+      "Filtro toon ON",
+      "Filtro toon ON"}},
+    {MENU_LABEL_TOON_OFF,
+     {"Toon filter OFF",
+      "Filtre toon OFF",
+      "Toon-Filter AUS",
+      "Filtro toon OFF",
+      "Filtro toon OFF",
+      "Filtro toon OFF"}},
+    {MENU_LABEL_TOON_UNAVAILABLE,
+     {"Toon filter (needs GPU mode)",
+      "Filtre toon (requiert le mode GPU)",
+      "Toon-Filter (benötigt GPU-Modus)",
+      "Filtro toon (requiere modo GPU)",
+      "Filtro toon (richiede modalità GPU)",
+      "Filtro toon (requer modo GPU)"}},
 };

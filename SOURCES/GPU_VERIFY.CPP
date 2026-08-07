@@ -236,6 +236,18 @@ S32 GpuVerify_Arm(const char *dir, U32 count, U32 stride, S32 mode) {
                  (unsigned)count);
         return 0;
     }
+    /* The toon filter puts a stylisation pass between the composite and the
+       window, so CheckWindowMatchesComposite would report a screen mismatch --
+       correctly, and uselessly: what the gate exists to catch is an error in the
+       delivery path, and it cannot see one through a filter that is SUPPOSED to
+       change every pixel. Refusing to arm says so once, instead of producing a
+       failure report that has to be explained away every time. */
+    if (GpuPresent_ToonFilterEnabled()) {
+        Log_Warn("gpu verify: the toon filter is on, so the window no longer shows the composite "
+                 "and Gate 1's on-screen check cannot mean anything. Turn it off (`toon off`) and "
+                 "verify again.");
+        return 0;
+    }
 
     snprintf(s_dir, sizeof(s_dir), "%s", dir);
     snprintf(path, sizeof(path), "%s/gpu-verify.txt", s_dir);

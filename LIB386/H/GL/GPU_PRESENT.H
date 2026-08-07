@@ -19,9 +19,18 @@ extern "C" {
  * existing CPU overlay callbacks is NOT design A: a per-frame readback stalls,
  * and a candidate that does it has not exited P3.
  *
- * WHAT IT DOES NOT DO. No geometry, no depth, no post-processing (§3, §12).
- * Stage 1 only: the picture the software renderer already produced, delivered
+ * WHAT IT DOES NOT DO. No geometry, and no depth of its own (§3, §12). Stage 1
+ * only: the picture the software renderer already produced, delivered
  * differently.
+ *
+ * ONE EXCEPTION, ON BY DEFAULT SINCE 2026-08-07: the toon filter below adds a
+ * stylisation pass after the composite. It is a look rather than part of the
+ * delivery path, and everything above still describes how the frame reaches it
+ * exactly -- the filter reads a byte-exact composite and then deliberately
+ * changes it. Switch it off (`toon off`, or ToonFilter=0) and this module
+ * behaves exactly as the contract describes: same passes, same targets, same
+ * byte-exact gates. Because it is now on unless the player says otherwise, the
+ * verification gates have to turn it off to run at all; see the toon section.
  *
  * WHY IT IS EXACT. Nothing is computed. The palette is a texture lookup, and
  * every overlay blend is a row of a lookup table generated from the CPU's own
@@ -67,6 +76,79 @@ S32 GpuPresent_Resize(U32 fbW, U32 fbH, char *why, U32 whyLen);
  * is uploaded once and re-uploaded after a context loss. */
 void GpuPresent_SetOverlayProviders(GpuOverlayPanelFn panel, GpuOverlayMaskFn mask, const U8 *lut,
                                     U32 lutW, U32 lutH);
+
+/* --- Toon filter ----------------------------------------------------------
+ * A stylisation pass -- posterised colour plus black ink outlines -- rendered
+ * from the finished composite into a target of its own, which is then what the
+ * window pass scales. ON BY DEFAULT -- the game layer's cfg read is what says
+ * so (SOURCES/PERSO.CPP); this module itself starts off and waits to be told.
+ *
+ * WHERE THE OUTLINES COME FROM. Two independent edge detectors, because neither
+ * alone covers the game:
+ *
+ *   COLOUR  a Sobel over the resolved image's luminance. Works in every scene,
+ *           including the isometric interiors, and is the only source there.
+ *           Thresholded well above the luminance step of the engine's dithered
+ *           Gouraud shading, or the dither pattern itself would read as ink.
+ *   DEPTH   a second-difference test over the engine's own 16-bit Z, which the
+ *           game layer hands over per frame. The second difference rather than
+ *           a gradient because sloped ground has a large, perfectly uniform
+ *           depth gradient and would otherwise be outlined everywhere; a
+ *           discontinuity is what an ink line means. Only the exterior decor
+ *           pass writes depth -- the LANDSCAPE, not the characters standing on
+ *           it (SOURCES/TOON_FILTER.H has the filler-bank detail) -- and
+ *           interiors write none at all, so the provider answers 0 there and the
+ *           pass runs on colour edges alone. That is a degraded look, never a
+ *           wrong frame, so it is not a reason to fall back to the software
+ *           present.
+ *
+ * COST WHEN OFF IS ZERO. The pass's target, its depth texture and its program
+ * are created when the filter is switched on and destroyed when it is switched
+ * off, so a session that turns it off allocates nothing for it -- which is also
+ * what keeps §6's allocation baseline honest across a context-loss cycle. Note
+ * that with the filter on by default this means the ordinary session DOES carry
+ * them; the baseline is a function of the filter's state, not a fixed number.
+ *
+ * WHAT IT DOES TO THE GATES. The capture products are unchanged: both read the
+ * COMPOSITE target, which is always the unfiltered image. What does change is
+ * the window: with the filter on, the drawable legitimately no longer matches
+ * the composite, so Gate 1's on-screen check would fail for the right reason.
+ * The verification arming refuses to run while the filter is on rather than
+ * measure the wrong thing (SOURCES/GPU_VERIFY.CPP). Since the filter is on by
+ * default, verifying is now a two-step: `toon off; gpu verify ...`, which is
+ * what bench/p3-gates.sh does on every one of its routes. */
+
+/* The engine's Z-buffer for the frame being composited. `z` is fbW*fbH 16-bit
+ * values, row 0 first, smaller meaning nearer, cleared to 0xFFFF. */
+typedef struct {
+    const U16 *z;
+    U32 w;
+    U32 h;
+} T_GpuDepthFrame;
+
+/* Returns 1 when `out` describes a usable Z-buffer for this frame, 0 when there
+ * is none. There is no -1: unlike an overlay, missing depth costs outline
+ * quality and nothing else, so it can never force a software present. */
+typedef S32 (*GpuDepthFn)(U32 fbW, U32 fbH, T_GpuDepthFrame *out);
+
+void GpuPresent_SetDepthProvider(GpuDepthFn depth);
+
+/* Switching on allocates; a failure to allocate leaves the filter OFF and
+ * reports why through `why`, rather than half-enabling it. Returns 1 if the
+ * filter is on when the call returns. */
+S32 GpuPresent_SetToonFilter(S32 on, char *why, U32 whyLen);
+S32 GpuPresent_ToonFilterEnabled(void);
+
+/* edge 0..1 ink strength, levels 2..16 posterisation bands, saturation 0..2.
+ * Clamped to those bands; a getter so the console can print what took effect
+ * rather than what was asked for. */
+void GpuPresent_SetToonParams(float edge, float levels, float saturation);
+void GpuPresent_GetToonParams(float *edge, float *levels, float *saturation);
+
+/* Whether the last composited frame actually had depth to work with -- the
+ * difference between an exterior's geometric silhouettes and an interior's
+ * colour edges, which is otherwise hard to tell by eye. */
+S32 GpuPresent_ToonDepthActive(void);
 
 /* --- Per-frame ------------------------------------------------------------ */
 

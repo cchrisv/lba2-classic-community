@@ -19,6 +19,7 @@
 #include "PERFTRACE.H"
 #include "GPU_OVERLAY_LUT.H"
 #include "GPU_VERIFY.H"
+#include "TOON_FILTER.H"
 #include <GL/GPU_PRESENT.H>
 #include "TOUCH_INPUT.H"
 #include <SYSTEM/DISCIMG.H>
@@ -2595,6 +2596,32 @@ void ReadConfigFile(void) {
     if (FollowCamManualHoldFrames < 0)
         FollowCamManualHoldFrames = 0;
     FollowCamHoldAngle = DefFileBufferReadValueDefault("FollowCamHoldAngle", FOLLOW_CAM_HOLD_ANGLE_DEFAULT) ? TRUE : FALSE;
+
+    /* Toon filter: ON by default (owner decision, 2026-08-07); ToonFilter=0 in
+       lba2.cfg, or the Options -> Display row, turns it off.
+
+       THIS LINE IS THE ONLY PLACE THE DEFAULT LIVES, unlike `Gpu`, which states
+       its default both here and in the presenter. The presenter has to, because
+       the window layer reads it before any config can be: it decides whether a
+       GL window is asked for at all. Nothing reads the toon setting that early
+       -- GpuPresent_InitResources has already run by the time this line does,
+       and it is happy to be told later, allocating the pass's resources on the
+       spot. So the presenter stays off until asked and this is the single
+       source of truth, rather than two defaults to keep in step.
+
+       Tuning (ToonEdge/ToonLevels/ToonSaturation) stays cfg-and-console only:
+       the three numbers are for finding a look, and the menu offers the look
+       rather than its dials. */
+    ToonFilter_ApplyConfig(DefFileBufferReadValueDefault("ToonFilter", TRUE) ? TRUE : FALSE);
+    {
+        /* Read as integers because the cfg format carries integers: edge and
+           saturation are percentages there, bands are a count. */
+        const S32 edge = DefFileBufferReadValueDefault("ToonEdge", 100);
+        const S32 levels = DefFileBufferReadValueDefault("ToonLevels", 6);
+        const S32 saturation = DefFileBufferReadValueDefault("ToonSaturation", 135);
+        GpuPresent_SetToonParams((float)edge / 100.0f, (float)levels,
+                                 (float)saturation / 100.0f);
+    }
 }
 
 /*──────────────────────────────────────────────────────────────────────────*/
@@ -2639,6 +2666,19 @@ S32 WriteConfigFile(void) {
     DefFileBufferWriteValue("FrameLimit", FrameLimit);
     DefFileBufferWriteValue("FixedTimestep", FixedTimestep);
     DefFileBufferWriteValue("ConsoleToggleKey", Console_GetToggleScancode());
+    {
+        /* Read back from the presenter rather than from a local copy, so what is
+           written is what actually took effect -- including a request that was
+           refused for want of memory. */
+        float toonEdge = 0.0f;
+        float toonLevels = 0.0f;
+        float toonSaturation = 0.0f;
+        GpuPresent_GetToonParams(&toonEdge, &toonLevels, &toonSaturation);
+        DefFileBufferWriteValue("ToonFilter", ToonFilter_IsOn());
+        DefFileBufferWriteValue("ToonEdge", (S32)(toonEdge * 100.0f + 0.5f));
+        DefFileBufferWriteValue("ToonLevels", (S32)(toonLevels + 0.5f));
+        DefFileBufferWriteValue("ToonSaturation", (S32)(toonSaturation * 100.0f + 0.5f));
+    }
     /* Render resolution. Read at boot by Res_LoadBootDimensions (CLI > cfg >
        auto-detect > compile-time default). Persist it only when the player
        chose it explicitly (CLI/cfg at boot, or a runtime Res_Switch); an
@@ -3186,6 +3226,12 @@ int main(int argc, char *argv[]) {
                       lutWhy);
         }
     }
+
+    /* The toon filter's depth source. Registered unconditionally -- the provider
+       costs nothing until the filter is switched on, and registering it here
+       rather than where the filter is enabled means the cfg value read later can
+       take effect without caring about ordering. */
+    ToonFilter_Register();
 
     /* Perftrace: ring-buffer per-frame timing capture; off by default, opt-in
        via the `perftrace` console verb. See docs/PERFTRACE.md. */

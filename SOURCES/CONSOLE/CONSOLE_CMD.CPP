@@ -1,5 +1,6 @@
 #include "CONSOLE.H"
 #include "../GPU_VERIFY.H"
+#include "../TOON_FILTER.H"
 #include "../TOUCH_INPUT.H"
 
 #include <SVGA/VIDEO.H>
@@ -1510,6 +1511,14 @@ static void cmd_gpu(int argc, const char *argv[]) {
             mode = atoi(argv[5]); /* 0 plain, 1 context-loss each, 2 mode walk */
         if (count == 0)
             count = 1;
+        /* Checked here as well as in GpuVerify_Arm so the answer arrives where
+           the verb was typed. Arm refuses for several reasons and reports each
+           to the log; this is the one a player can act on immediately. */
+        if (ToonFilter_IsOn()) {
+            Console_Print("gpu verify: turn the toon filter off first (`toon off`) -- with it on, "
+                          "the window is not supposed to match the composite.");
+            return;
+        }
         if (!GpuVerify_Arm(argv[2], count, stride, mode)) {
             Console_Print("gpu verify: cannot write to '%s'", argv[2]);
             return;
@@ -1635,6 +1644,87 @@ static void cmd_vsync(int argc, const char *argv[]) {
     Window_SetVSync(DisplayVSync);
     DefFileBufferWriteValue("VSync", DisplayVSync);
     Console_Print("Vsync: %s", DisplayVSync ? "ON" : "OFF");
+}
+
+/* toon [on|off|toggle|status|edge <0..100>|levels <2..16>|sat <0..200>]: the
+   Borderlands-style look -- posterised colour with black ink outlines -- as a
+   pass at the end of the GPU present path. On by default; needs GPU mode.
+
+   The three numbers are here rather than in the menu because finding a look is
+   an iterative job and a console line is faster than a menu row: change, look,
+   change again. They persist to lba2.cfg alongside the on/off state. */
+static void cmd_toon(int argc, const char *argv[]) {
+    float edge = 0.0f;
+    float levels = 0.0f;
+    float saturation = 0.0f;
+
+    if (argc >= 2 && argc < 3 &&
+        (!strcasecmp(argv[1], "edge") || !strcasecmp(argv[1], "levels") ||
+         !strcasecmp(argv[1], "sat"))) {
+        Console_Print("toon: %s needs a value.", argv[1]);
+        return;
+    }
+
+    if (argc >= 2 && strcasecmp(argv[1], "status") != 0) {
+        const char *arg = argv[1];
+
+        if (!strcasecmp(arg, "on") || !strcmp(arg, "1")) {
+            ToonFilter_Set(1);
+        } else if (!strcasecmp(arg, "off") || !strcmp(arg, "0")) {
+            ToonFilter_Set(0);
+        } else if (!strcasecmp(arg, "toggle")) {
+            ToonFilter_Set(!ToonFilter_IsOn());
+        } else if (!strcasecmp(arg, "edge") || !strcasecmp(arg, "levels") ||
+                   !strcasecmp(arg, "sat")) {
+            char *end = NULL;
+            const long v = strtol(argv[2], &end, 10);
+
+            if (end == argv[2] || *end != '\0') {
+                Console_Print("toon: '%s' is not a number.", argv[2]);
+                return;
+            }
+            GpuPresent_GetToonParams(&edge, &levels, &saturation);
+            if (!strcasecmp(arg, "edge"))
+                edge = (float)v / 100.0f;
+            else if (!strcasecmp(arg, "levels"))
+                levels = (float)v;
+            else
+                saturation = (float)v / 100.0f;
+            /* The setter clamps, and the readback below prints what it clamped
+               to -- so an out-of-band value is answered with the value in force
+               rather than with a complaint and no change. */
+            GpuPresent_SetToonParams(edge, levels, saturation);
+        } else {
+            Console_Print("toon: bad arg '%s'.", arg);
+            Console_Print("Usage: toon <on|off|toggle|status|edge N|levels N|sat N>");
+            return;
+        }
+
+        DefFileBufferWriteValue("ToonFilter", ToonFilter_IsOn());
+        GpuPresent_GetToonParams(&edge, &levels, &saturation);
+        DefFileBufferWriteValue("ToonEdge", (S32)(edge * 100.0f + 0.5f));
+        DefFileBufferWriteValue("ToonLevels", (S32)(levels + 0.5f));
+        DefFileBufferWriteValue("ToonSaturation", (S32)(saturation * 100.0f + 0.5f));
+    }
+
+    GpuPresent_GetToonParams(&edge, &levels, &saturation);
+    Console_Print("Toon filter: %s (edge %d, levels %d, sat %d)", ToonFilter_IsOn() ? "ON" : "OFF",
+                  (int)(edge * 100.0f + 0.5f), (int)(levels + 0.5f),
+                  (int)(saturation * 100.0f + 0.5f));
+    if (!ToonFilter_IsAvailable()) {
+        Console_Print("  not drawing: the GPU present path is not active (see `gpu status`).");
+    } else if (ToonFilter_IsOn()) {
+        /* Which edge detector fed the outlines, worth saying because the same
+           settings look materially different indoors. Of the LAST frame, not of
+           the current scene: the presenter learns whether depth was available
+           by asking for it while compositing, so a status printed in the same
+           tick as `toon on` describes the frame before the filter came on. */
+        Console_Print("  outlines last frame: %s",
+                      GpuPresent_ToonDepthActive() ? "depth + colour (exterior)"
+                                                   : "colour only (no Z-buffer in that scene)");
+    }
+    if (argc < 2)
+        Console_Print("Usage: toon <on|off|toggle|status|edge N|levels N|sat N>");
 }
 
 /* framelimit [off|<fps>]: present-side frame cap independent of vsync (0 = off).
@@ -2240,6 +2330,18 @@ void Console_RegisterAll(void) {
                               "Toggle vertical sync (no args = show state)",
                               "vsync [on|off|toggle]",
                               "Caps the frame rate to the display refresh. Persists to lba2.cfg (VSync key).");
+
+    Console_RegisterCommandEx("toon", cmd_toon,
+                              "Borderlands-style ink outlines and posterised colour",
+                              "toon [on|off|toggle|status|edge N|levels N|sat N]",
+                              "A stylisation pass at the end of the GPU present path (needs GPU mode). "
+                              "edge 0..100 ink strength, levels 2..16 colour bands, sat 0..200 "
+                              "saturation. Outlines come from colour everywhere, plus the depth buffer "
+                              "outdoors -- which the engine fills for the landscape only, so cliff and "
+                              "horizon edges are geometric while characters are always colour-edged. "
+                              "Interiors write no depth at all, so they get colour edges only. "
+                              "On by default; persists to lba2.cfg (ToonFilter/ToonEdge/ToonLevels/"
+                              "ToonSaturation keys). `gpu verify` needs `toon off` first.");
 
     Console_RegisterCommandEx("framelimit", cmd_framelimit,
                               "Cap presented frame rate (no args = show state)",

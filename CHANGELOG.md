@@ -10,7 +10,28 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- Borderlands-style toon filter: posterised colour with black ink outlines, as
+  a pass at the end of the GPU present path. **On by default** — set
+  `ToonFilter=0` in `lba2.cfg`, or turn the Options → Display row off, for the
+  unstylised original picture. Tune it with the `toon` console verb (`edge`,
+  `levels`, `sat`); the on/off state persists too. Outlines come from a Sobel
+  over image luminance everywhere, plus a depth-discontinuity test over the
+  engine's own Z-buffer outdoors. The engine fills that buffer for the landscape
+  only, so cliff and horizon edges are geometric while characters are always
+  colour-edged; interiors write no depth and get colour edges alone. Costs
+  nothing when off: its render target, depth texture
+  and program are allocated on enable and released on disable. See
+  [docs/GFX_OPTIONS.md](docs/GFX_OPTIONS.md).
+
+### Changed
+
+- `gpu verify` refuses to arm while the toon filter is on. Gate 1 compares the
+  window against the composite target, and a filter that is meant to change
+  every pixel makes that comparison meaningless rather than merely red. Because
+  the filter now ships on, verifying is a two-step — `toon off; gpu verify ...` —
+  and `bench/p3-gates.sh` turns it off on every route it measures.
 
 ## [0.12.0] - 2026-07-16
 

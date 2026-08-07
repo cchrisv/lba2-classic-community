@@ -121,6 +121,77 @@ static const char *s_compositeFragSrc = GLSL_FRAG_HEADER
     "    gl_FragColor = vec4(rgb, 1.0);\n"
     "}\n";
 
+/* The toon pass (opt-in; see the header). Reads the finished composite and
+   writes the stylised picture into a target of its own.
+ *
+ * THRESHOLDS ARE CONSTANTS HERE, not uniforms, because they are properties of
+ * the ENGINE's output rather than preferences. The colour threshold sits above
+ * the luminance step a dithered Gouraud ramp produces between neighbouring
+ * palette entries -- below it, the dither pattern itself reads as ink and the
+ * whole frame turns into cross-hatching. The player-facing knobs are how STRONG
+ * the ink is, how many bands the colour collapses to, and how saturated it gets.
+ *
+ * THE DEPTH TEST IS A SECOND DIFFERENCE (|zL + zR - 2*zC|), not a gradient. The
+ * exteriors' ground is a large, smoothly sloped surface: its depth gradient is
+ * big and uniform, so a Sobel over depth outlines every square inch of it,
+ * while a second difference is ~0 across any uniform slope and spikes only where
+ * the surface actually breaks. Dividing by the centre depth keeps distant
+ * silhouettes detectable, with a floor on the divisor so geometry close to the
+ * camera does not divide its way to infinity.
+ *
+ * uDepthWeights carries the two bytes of the engine's 16-bit Z back into one
+ * number. GL_LUMINANCE_ALPHA delivers the first byte of each pair in r and the
+ * second in a, and which of those is the high byte is the host's endianness --
+ * so it is a dot product with a host-supplied weight pair rather than a
+ * compile-time choice in the shader. */
+static const char *s_toonFragSrc = GLSL_FRAG_HEADER
+    "uniform sampler2D uColor;\n" /* fbW x fbH   RGBA8, the finished composite */
+    "uniform sampler2D uDepth;\n" /* fbW x fbH   LUMINANCE_ALPHA, the 16-bit Z */
+    "uniform vec2 uTexel;\n"      /* one sampling step, already scaled for line width */
+    "uniform vec2 uDepthWeights;\n"
+    "uniform float uDepthEnable;\n"
+    "uniform float uEdge;\n"
+    "uniform float uLevels;\n"
+    "uniform float uSaturation;\n"
+    "varying vec2 vUv;\n"
+    "float Luma(vec3 c) {\n"
+    "    return dot(c, vec3(0.299, 0.587, 0.114));\n"
+    "}\n"
+    "float LumaAt(vec2 o) {\n"
+    "    return Luma(texture2D(uColor, vUv + o * uTexel).rgb);\n"
+    "}\n"
+    "float DepthAt(vec2 o) {\n"
+    "    return dot(texture2D(uDepth, vUv + o * uTexel).ra, uDepthWeights);\n"
+    "}\n"
+    /* Collapse the luminance onto a band, carry the original hue across at the
+       new brightness, then push the colour away from its own grey. */
+    "vec3 Stylize(vec3 c) {\n"
+    "    float l = Luma(c);\n"
+    "    float q = floor(l * uLevels + 0.5) / uLevels;\n"
+    "    vec3 banded = (l > 0.004) ? c * (q / l) : vec3(q);\n"
+    "    return clamp(mix(vec3(q), banded, uSaturation), 0.0, 1.0);\n"
+    "}\n"
+    "void main() {\n"
+    "    vec3 base = texture2D(uColor, vUv).rgb;\n"
+    "    float tl = LumaAt(vec2(-1.0, -1.0));\n"
+    "    float tm = LumaAt(vec2( 0.0, -1.0));\n"
+    "    float tr = LumaAt(vec2( 1.0, -1.0));\n"
+    "    float ml = LumaAt(vec2(-1.0,  0.0));\n"
+    "    float mr = LumaAt(vec2( 1.0,  0.0));\n"
+    "    float bl = LumaAt(vec2(-1.0,  1.0));\n"
+    "    float bm = LumaAt(vec2( 0.0,  1.0));\n"
+    "    float br = LumaAt(vec2( 1.0,  1.0));\n"
+    "    float gx = (tl + 2.0 * ml + bl) - (tr + 2.0 * mr + br);\n"
+    "    float gy = (tl + 2.0 * tm + tr) - (bl + 2.0 * bm + br);\n"
+    "    float colorEdge = smoothstep(0.22, 0.42, sqrt(gx * gx + gy * gy));\n"
+    "    float zc = DepthAt(vec2(0.0, 0.0));\n"
+    "    float curv = abs(DepthAt(vec2(-1.0, 0.0)) + DepthAt(vec2(1.0, 0.0)) - 2.0 * zc) +\n"
+    "                 abs(DepthAt(vec2(0.0, -1.0)) + DepthAt(vec2(0.0, 1.0)) - 2.0 * zc);\n"
+    "    float depthEdge = smoothstep(0.02, 0.05, curv / max(zc, 0.125)) * uDepthEnable;\n"
+    "    float ink = clamp(max(colorEdge, depthEdge) * uEdge, 0.0, 1.0);\n"
+    "    gl_FragColor = vec4(mix(Stylize(base), vec3(0.0), ink), 1.0);\n"
+    "}\n";
+
 /* The window pass. uSwizzle selects between a texture whose channels are
    already R,G,B (the composite target) and one uploaded from the engine's
    host-order ARGB words, whose bytes reach GL as B,G,R,A. */
@@ -154,6 +225,7 @@ static U32 s_fbH = 0;
 
 static GLuint s_progComposite = 0;
 static GLuint s_progBlit = 0;
+static GLuint s_progToon = 0;
 static GLuint s_vbo = 0;
 
 static GLuint s_texIndex = 0;
@@ -164,6 +236,10 @@ static GLuint s_texMask = 0;
 static GLuint s_texPressed = 0;
 static GLuint s_texComposite = 0;
 static GLuint s_texSoftware = 0;
+/* The toon pass's own target and its depth input. Both are zero unless the
+   filter is on -- see GpuPresent_SetToonFilter. */
+static GLuint s_texToon = 0;
+static GLuint s_texDepth = 0;
 /* A 1x1 texture bound to any sampler whose real texture does not exist yet --
    the panel's, before the console has ever opened. Sampling an unbound sampler
    is not an error in GL, but drivers rightly complain about it and the value it
@@ -171,6 +247,7 @@ static GLuint s_texSoftware = 0;
    binding something well-defined costs four bytes and removes the doubt. */
 static GLuint s_texDummy = 0;
 static GLuint s_fbo = 0;
+static GLuint s_fboToon = 0;
 
 static U32 s_panelW = 0;
 static U32 s_panelH = 0;
@@ -189,6 +266,16 @@ static GpuOverlayMaskFn s_maskProvider = NULL;
 static const U8 *s_lut = NULL;
 static U32 s_lutW = 0;
 static U32 s_lutH = 0;
+
+static GpuDepthFn s_depthProvider = NULL;
+static S32 s_toonOn = 0;
+static S32 s_toonDepthActive = 0;
+/* Defaults chosen on the game's own material: full-strength ink, six bands
+   (enough to keep the palette's character while flattening the ramps), and a
+   restrained saturation lift -- the look is inked, not neon. */
+static float s_toonEdge = 1.0f;
+static float s_toonLevels = 6.0f;
+static float s_toonSaturation = 1.35f;
 
 static S32 s_hasFrame = 0;
 /* Which texture the window is currently showing. An event repaint has to
@@ -574,6 +661,64 @@ static S32 CreateOverlayTextures(char *why, U32 whyLen) {
     return 1;
 }
 
+/* The toon pass's resources, created on demand rather than at init: a session
+   that never turns the filter on must pay nothing for it, in memory or in §6's
+   allocation baseline. Everything here is sized from the CURRENT framebuffer, so
+   a resize calls it again through the same build-alongside-then-swap path the
+   other targets use. */
+static S32 ToonCreateResources(char *why, U32 whyLen) {
+    GLenum status;
+
+    if (s_progToon == 0) {
+        s_progToon = LinkProgram(s_toonFragSrc, why, whyLen);
+        if (s_progToon == 0)
+            return 0;
+    }
+    if (!AllocTexture(&s_texToon, GL_RGBA, s_fbW, s_fbH, NULL)) {
+        Say(why, whyLen, "could not allocate the %ux%u toon target", s_fbW, s_fbH);
+        return 0;
+    }
+    if (!AllocTexture(&s_texDepth, GL_LUMINANCE_ALPHA, s_fbW, s_fbH, NULL)) {
+        Say(why, whyLen, "could not allocate the %ux%u depth texture", s_fbW, s_fbH);
+        return 0;
+    }
+
+    if (s_fboToon == 0) {
+        glGenFramebuffers(1, &s_fboToon);
+        if (s_fboToon == 0) {
+            Say(why, whyLen, "glGenFramebuffers failed for the toon target");
+            return 0;
+        }
+        s_liveObjects++;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, s_fboToon);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_texToon, 0);
+    status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        Say(why, whyLen, "toon framebuffer incomplete (0x%04X) at %ux%u", (unsigned)status, s_fbW,
+            s_fbH);
+        return 0;
+    }
+    return 1;
+}
+
+static void ToonDropResources(void) {
+    DropTexture(&s_texToon);
+    DropTexture(&s_texDepth);
+    if (s_fboToon != 0) {
+        glDeleteFramebuffers(1, &s_fboToon);
+        s_liveObjects--;
+        s_fboToon = 0;
+    }
+    if (s_progToon != 0) {
+        glDeleteProgram(s_progToon);
+        s_liveObjects--;
+        s_progToon = 0;
+    }
+    s_toonDepthActive = 0;
+}
+
 static S32 CreateGeometry(char *why, U32 whyLen) {
     if (s_vbo == 0) {
         glGenBuffers(1, &s_vbo);
@@ -632,6 +777,15 @@ S32 GpuPresent_InitResources(U32 fbW, U32 fbH, char *why, U32 whyLen) {
         return 0;
     if (!CreateOverlayTextures(why, whyLen))
         return 0;
+    /* The filter survives a context loss as a SETTING, so its resources have to
+       come back with everything else -- which is also what makes §6's baseline
+       comparison across a loss cycle line up when it is on. A failure here
+       switches it off for the session rather than failing the whole init: the
+       player would rather have the game than the look. */
+    if (s_toonOn && !ToonCreateResources(why, whyLen)) {
+        ToonDropResources();
+        s_toonOn = 0;
+    }
 
     s_paletteValid = 0;
     s_hasFrame = 0;
@@ -640,6 +794,7 @@ S32 GpuPresent_InitResources(U32 fbW, U32 fbH, char *why, U32 whyLen) {
 }
 
 void GpuPresent_DestroyResources(void) {
+    ToonDropResources();
     DropTexture(&s_texIndex);
     DropTexture(&s_texPalette);
     DropTexture(&s_texLut);
@@ -685,6 +840,8 @@ S32 GpuPresent_Resize(U32 fbW, U32 fbH, char *why, U32 whyLen) {
     GLuint oldComposite = s_texComposite;
     GLuint oldSoftware = s_texSoftware;
     GLuint oldMask = s_texMask;
+    GLuint oldToon = s_texToon;
+    GLuint oldDepth = s_texDepth;
 
     if (!s_up) {
         Say(why, whyLen, "presenter is not up");
@@ -705,6 +862,11 @@ S32 GpuPresent_Resize(U32 fbW, U32 fbH, char *why, U32 whyLen) {
     s_texComposite = 0;
     s_texSoftware = 0;
     s_texMask = 0;
+    /* Zeroed for the same reason as the others: AllocTexture reuses a non-zero
+       name, so leaving these behind would re-specify the OLD toon target at the
+       new size and there would be nothing to roll back to. */
+    s_texToon = 0;
+    s_texDepth = 0;
     s_fbW = fbW;
     s_fbH = fbH;
 
@@ -712,7 +874,8 @@ S32 GpuPresent_Resize(U32 fbW, U32 fbH, char *why, U32 whyLen) {
         Say(why, whyLen, "injected failure at transform_state");
     } else if (CheckCapabilities(why, whyLen) && CreateTargets(why, whyLen) &&
                !InjectHere("overlay_atlas") &&
-               AllocTexture(&s_texMask, GL_LUMINANCE_ALPHA, fbW, fbH, NULL)) {
+               AllocTexture(&s_texMask, GL_LUMINANCE_ALPHA, fbW, fbH, NULL) &&
+               (!s_toonOn || ToonCreateResources(why, whyLen))) {
         /* The mask is the one overlay resource whose size follows the
            framebuffer, so `overlay_atlas` is reachable from a resize as well as
            from init -- which is what makes §8's rollback test able to name all
@@ -722,6 +885,8 @@ S32 GpuPresent_Resize(U32 fbW, U32 fbH, char *why, U32 whyLen) {
         DropTexture(&oldComposite);
         DropTexture(&oldSoftware);
         DropTexture(&oldMask);
+        DropTexture(&oldToon);
+        DropTexture(&oldDepth);
         s_maskUploaded = 0;
         s_maskRevision = 0;
         s_hasFrame = 0;
@@ -733,10 +898,14 @@ S32 GpuPresent_Resize(U32 fbW, U32 fbH, char *why, U32 whyLen) {
     DropTexture(&s_texComposite);
     DropTexture(&s_texSoftware);
     DropTexture(&s_texMask);
+    DropTexture(&s_texToon);
+    DropTexture(&s_texDepth);
     s_texIndex = oldIndex;
     s_texComposite = oldComposite;
     s_texSoftware = oldSoftware;
     s_texMask = oldMask;
+    s_texToon = oldToon;
+    s_texDepth = oldDepth;
     s_fbW = oldW;
     s_fbH = oldH;
 
@@ -751,6 +920,20 @@ S32 GpuPresent_Resize(U32 fbW, U32 fbH, char *why, U32 whyLen) {
         return -1;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    /* The toon target's attachment needs the same treatment: ToonCreateResources
+       may have pointed it at a texture this rollback has just deleted, and a
+       dangling attachment would fail the next frame rather than this call. */
+    if (s_fboToon != 0) {
+        glBindFramebuffer(GL_FRAMEBUFFER, s_fboToon);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_texToon, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            Say(why, whyLen, "rollback to %ux%u left the toon framebuffer incomplete", oldW, oldH);
+            return -1;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
     /* §7: a clean rollback leaves the old resolution INTACT. The old composite
        texture still holds the last good frame and is attached again, so the
        frame the window is showing is still valid -- clearing s_hasFrame here
@@ -771,6 +954,89 @@ void GpuPresent_SetOverlayProviders(GpuOverlayPanelFn panel, GpuOverlayMaskFn ma
     s_lutH = lutH;
     if (s_up && lut != NULL)
         (void)AllocTexture(&s_texLut, GL_LUMINANCE, lutW, lutH, lut);
+}
+
+/* ===========================================================================
+ * Toon filter control
+ * =========================================================================== */
+
+void GpuPresent_SetDepthProvider(GpuDepthFn depth) {
+    s_depthProvider = depth;
+}
+
+S32 GpuPresent_SetToonFilter(S32 on, char *why, U32 whyLen) {
+    on = on ? 1 : 0;
+
+    if (on == s_toonOn)
+        return s_toonOn;
+
+    /* Before the presenter is up there is nothing to allocate, so the request is
+       just remembered -- InitResources acts on it. This is the path a cfg key
+       read at boot takes. */
+    if (!s_up) {
+        s_toonOn = on;
+        return s_toonOn;
+    }
+
+    if (on) {
+        if (!ToonCreateResources(why, whyLen)) {
+            /* Half-created is not a state this offers. Everything goes back, and
+               the answer is the honest "still off". */
+            ToonDropResources();
+            s_toonOn = 0;
+            return 0;
+        }
+        s_toonOn = 1;
+    } else {
+        const GLuint wasToon = s_texToon;
+
+        s_toonOn = 0;
+        ToonDropResources();
+        /* If the window is showing the last toon frame, its texture has just
+           been deleted and an event repaint before the next composed frame
+           would scale a dead name. Point it at the composite, which still holds
+           the unfiltered version of that same frame. */
+        if (wasToon != 0 && s_presented == wasToon) {
+            s_presented = s_texComposite;
+            s_presentedSwizzle = 0;
+        }
+    }
+    return s_toonOn;
+}
+
+S32 GpuPresent_ToonFilterEnabled(void) {
+    return s_toonOn;
+}
+
+void GpuPresent_SetToonParams(float edge, float levels, float saturation) {
+    if (edge < 0.0f)
+        edge = 0.0f;
+    if (edge > 1.0f)
+        edge = 1.0f;
+    if (levels < 2.0f)
+        levels = 2.0f;
+    if (levels > 16.0f)
+        levels = 16.0f;
+    if (saturation < 0.0f)
+        saturation = 0.0f;
+    if (saturation > 2.0f)
+        saturation = 2.0f;
+    s_toonEdge = edge;
+    s_toonLevels = levels;
+    s_toonSaturation = saturation;
+}
+
+void GpuPresent_GetToonParams(float *edge, float *levels, float *saturation) {
+    if (edge != NULL)
+        *edge = s_toonEdge;
+    if (levels != NULL)
+        *levels = s_toonLevels;
+    if (saturation != NULL)
+        *saturation = s_toonSaturation;
+}
+
+S32 GpuPresent_ToonDepthActive(void) {
+    return s_toonDepthActive;
 }
 
 /* ===========================================================================
@@ -934,6 +1200,68 @@ static S32 PrepareMask(void) {
                         GL_UNSIGNED_BYTE, held);
     }
     return 1;
+}
+
+/* Upload this frame's Z-buffer for the toon pass. Returns 1 when the shader has
+   real depth to read, 0 when it must work from colour alone -- which is the
+   normal answer in the isometric interiors, where nothing fills a Z-buffer. */
+static S32 PrepareDepth(void) {
+    T_GpuDepthFrame frame;
+
+    if (s_depthProvider == NULL || s_texDepth == 0)
+        return 0;
+    memset(&frame, 0, sizeof(frame));
+    if (s_depthProvider(s_fbW, s_fbH, &frame) <= 0)
+        return 0;
+    /* A mismatch is the provider and the presenter disagreeing about the frame
+       size, which is exactly when reading fbW*fbH*2 bytes would run off the end
+       of the engine's buffer. Colour edges for this frame instead. */
+    if (frame.z == NULL || frame.w != s_fbW || frame.h != s_fbH)
+        return 0;
+
+    glBindTexture(GL_TEXTURE_2D, s_texDepth);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)s_fbW, (GLsizei)s_fbH, GL_LUMINANCE_ALPHA,
+                    GL_UNSIGNED_BYTE, frame.z);
+    return 1;
+}
+
+/* The stylisation pass: composite in, toon target out. Same orientation rule as
+   the composite pass (the target's row t holds the game's row t), so it samples
+   with the same flipped v -- see the note at DrawQuad. */
+static void RenderToon(S32 depthOn) {
+    /* Line width in TEXELS, derived from the framebuffer height so the ink reads
+       the same thickness at 480 and at 1080 rather than thinning to a hairline
+       as the resolution climbs. */
+    float step = (float)s_fbH / 540.0f;
+
+    if (step < 1.0f)
+        step = 1.0f;
+
+    EnforceDrawState();
+    glBindFramebuffer(GL_FRAMEBUFFER, s_fboToon);
+    glViewport(0, 0, (GLsizei)s_fbW, (GLsizei)s_fbH);
+    glUseProgram(s_progToon);
+
+    BindSampler(s_progToon, "uColor", 0, s_texComposite);
+    BindSampler(s_progToon, "uDepth", 1, depthOn ? s_texDepth : 0);
+
+    glUniform2f(glGetUniformLocation(s_progToon, "uTexel"), step / (float)s_fbW,
+                step / (float)s_fbH);
+    /* GL_LUMINANCE_ALPHA puts each pair's first byte in r and its second in a,
+       and which one is the U16's high byte is the host's business, not the
+       shader's. */
+#if SDL_BYTEORDER == SDL_BIG_ENDIAN
+    glUniform2f(glGetUniformLocation(s_progToon, "uDepthWeights"), 1.0f, 1.0f / 255.0f);
+#else
+    glUniform2f(glGetUniformLocation(s_progToon, "uDepthWeights"), 1.0f / 255.0f, 1.0f);
+#endif
+    glUniform1f(glGetUniformLocation(s_progToon, "uDepthEnable"), depthOn ? 1.0f : 0.0f);
+    glUniform1f(glGetUniformLocation(s_progToon, "uEdge"), s_toonEdge);
+    glUniform1f(glGetUniformLocation(s_progToon, "uLevels"), s_toonLevels);
+    glUniform1f(glGetUniformLocation(s_progToon, "uSaturation"), s_toonSaturation);
+
+    DrawQuad(s_progToon, kFullQuad, kUvFlipped);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 /* Render the composite (or, with overlays off, the bare palette resolve) into
@@ -1111,7 +1439,17 @@ S32 GpuPresent_ComposeAndPresent(const void *log8, const U32 *paletteArgb, U32 f
     RenderComposite(panelOn, panelScaleX, panelScaleY, maskOn);
     s_hasFrame = 1;
 
-    PresentTexture(s_texComposite, 0, outW, outH);
+    /* The composite target keeps the unfiltered frame either way -- it is what
+       both capture products read -- so the filter only ever changes WHICH
+       texture the window pass scales. */
+    if (s_toonOn && s_progToon != 0 && s_texToon != 0) {
+        s_toonDepthActive = PrepareDepth();
+        RenderToon(s_toonDepthActive);
+        PresentTexture(s_texToon, 0, outW, outH);
+    } else {
+        s_toonDepthActive = 0;
+        PresentTexture(s_texComposite, 0, outW, outH);
+    }
 
     if (glGetError() != GL_NO_ERROR) {
         s_hasFrame = 0;
@@ -1394,11 +1732,13 @@ S32 GpuPresent_IsRequested(void) {
 }
 
 S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
-    GLuint names[9];
+    GLuint names[11];
     GLuint fbo;
+    GLuint fboToon;
     GLuint vbo;
     GLuint progA;
     GLuint progB;
+    GLuint progC;
     U32 baseline;
     S32 hadPanel;
     U8 panelPalette[256 * 3];
@@ -1418,10 +1758,16 @@ S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
     names[6] = s_texComposite;
     names[7] = s_texSoftware;
     names[8] = s_texDummy;
+    /* Zero unless the toon filter is on, and glIsTexture(0) is false, so the
+       survivor scan below covers them without needing to know that. */
+    names[9] = s_texToon;
+    names[10] = s_texDepth;
     fbo = s_fbo;
+    fboToon = s_fboToon;
     vbo = s_vbo;
     progA = s_progComposite;
     progB = s_progBlit;
+    progC = s_progToon;
     /* The panel texture is created lazily, on the first frame that has a panel,
        so the count depends on whether the console is open. Rather than delete
        it to make the two sides match -- which would change the system under
@@ -1466,11 +1812,15 @@ S32 GpuPresent_TestCycleContextLoss(U32 fbW, U32 fbH, char *why, U32 whyLen) {
     }
     if (fbo != 0 && glIsFramebuffer(fbo))
         survivors++;
+    if (fboToon != 0 && glIsFramebuffer(fboToon))
+        survivors++;
     if (vbo != 0 && glIsBuffer(vbo))
         survivors++;
     if (progA != 0 && glIsProgram(progA))
         survivors++;
     if (progB != 0 && glIsProgram(progB))
+        survivors++;
+    if (progC != 0 && glIsProgram(progC))
         survivors++;
     if (survivors != 0) {
         Say(why, whyLen, "%u GL object(s) are still live after the context went",
@@ -1535,11 +1885,12 @@ void GpuPresent_DescribeStatus(char *out, U32 outLen) {
         return;
     snprintf(out, outLen,
              "state=%s up=%d fb=%ux%u gpu_frames=%u sw_frames=%u panel=%u mask=%u "
-             "readback(unscoped=%u scoped=%u snapshot=%u) gl_objects=%u",
+             "readback(unscoped=%u scoped=%u snapshot=%u) gl_objects=%u toon=%s",
              GpuPresent_StateName(GpuPresent_Current()), (int)s_up, s_fbW, s_fbH,
              (unsigned)s_gpuFrames, (unsigned)s_softwareFrames, (unsigned)s_panelComposites,
              (unsigned)s_maskComposites, (unsigned)s_readbackUnscoped, (unsigned)s_readbackScoped,
-             (unsigned)s_readbackFailureSnapshot, (unsigned)s_liveObjects);
+             (unsigned)s_readbackFailureSnapshot, (unsigned)s_liveObjects,
+             s_toonOn ? (s_toonDepthActive ? "on+depth" : "on") : "off");
 }
 
 #ifdef __cplusplus

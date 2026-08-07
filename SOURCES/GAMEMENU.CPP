@@ -12,6 +12,7 @@
 #include "MESSAGE.H"
 #include "IMAGE_LOAD.H"
 #include "MENU_LABELS.H"
+#include "TOON_FILTER.H"
 
 #include <FILEIO/SAVEPNG.H>
 #include <SVGA/SCREEN.H>
@@ -85,6 +86,7 @@ S32 FlagShowEndDemo = FALSE;
 #define MENU_ID_DISPLAY 2114
 #define MENU_ID_RESOLUTION 2115
 #define MENU_ID_DISPLAY_VSYNC 2116
+#define MENU_ID_TOON_FILTER 2117
 
 // Resolution sub-page rows occupy a reserved id range: row i carries id
 // MENU_ID_RESOLUTION_BASE + i, which BuildCustomMenuText and GereResolutionMenu
@@ -139,14 +141,15 @@ U16 GameOptionMenu[] = {
 };
 
 // Display submenu: a "Resolution: <current>" row that opens the resolution
-// sub-page (GereResolutionMenu), plus a "Vsync" toggle and the "Fullscreen"
-// toggle (moved here from Advanced options because it belongs with the other
-// display settings). Plain "Back" returns to Options. Fullscreen stays the
-// last entry so the always-fullscreen-device path in GereDisplayMenu can drop
-// it by count. See GereDisplayMenu + GereResolutionMenu.
+// sub-page (GereResolutionMenu), plus "Vsync", "Toon filter" and "Fullscreen"
+// toggles (Fullscreen moved here from Advanced options because it belongs with
+// the other display settings, and the toon filter is here for the same reason).
+// Plain "Back" returns to Options. Fullscreen stays the last entry so the
+// always-fullscreen-device path in GereDisplayMenu can drop it by count — any
+// new row goes BEFORE it. See GereDisplayMenu + GereResolutionMenu.
 U16 DisplayMenu[] = {
     0,   // selected
-    4,   // nb entries
+    5,   // nb entries
     260, // y center
     0,   // .dia num
 
@@ -156,6 +159,8 @@ U16 DisplayMenu[] = {
     MENU_ID_RESOLUTION,
     0,
     MENU_ID_DISPLAY_VSYNC,
+    0,
+    MENU_ID_TOON_FILTER,
     0,
     MENU_ID_DISPLAY_FULLSCREEN,
 };
@@ -467,6 +472,17 @@ static void BuildCustomMenuText(S32 num, char *string) {
 
     case MENU_ID_FOLLOW_CAMERA:
         CopyUtf8ToCp850(string, 256, GetLocalizedMenuLabel(FollowCamera ? MENU_LABEL_AUTO_CAMERA : MENU_LABEL_CLASSIC_CAMERA));
+        break;
+
+    case MENU_ID_TOON_FILTER:
+        /* Three states, not two: without the GPU present path the setting is
+           still kept and saved but cannot draw, and saying "OFF" there would
+           describe the wrong thing. */
+        CopyUtf8ToCp850(string, 256,
+                        GetLocalizedMenuLabel(!ToonFilter_IsAvailable()
+                                                  ? MENU_LABEL_TOON_UNAVAILABLE
+                                                  : (ToonFilter_IsOn() ? MENU_LABEL_TOON_ON
+                                                                       : MENU_LABEL_TOON_OFF)));
         break;
 
     case MENU_ID_DISPLAY_TEXT:
@@ -3234,8 +3250,9 @@ S32 GereDisplayMenu(void) {
 
     /* The Fullscreen toggle is the last entry; drop it on always-fullscreen
        devices (Android phones/TVs) where windowed mode does not exist, leaving
-       Back + Resolution + Vsync. nb_entries 4 = full menu, 3 = hide Fullscreen. */
-    DisplayMenu[1] = Window_SupportsWindowedMode() ? 4 : 3;
+       Back + Resolution + Vsync + Toon filter. nb_entries 5 = full menu,
+       4 = hide Fullscreen. */
+    DisplayMenu[1] = Window_SupportsWindowedMode() ? 5 : 4;
 
     CopyScreen(Screen, Log);
     BoxStaticAdd(0, 0, ModeDesiredX - 1, ModeDesiredY - 1);
@@ -3266,6 +3283,14 @@ S32 GereDisplayMenu(void) {
         case MENU_ID_DISPLAY_VSYNC:
             DisplayVSync ^= 1;
             Window_SetVSync(DisplayVSync);
+            break;
+
+        case MENU_ID_TOON_FILTER:
+            /* Not a plain `^= 1`: switching the filter on allocates, so the row
+               follows what the presenter actually did rather than what was
+               asked. A refused request leaves the label reading OFF, which is
+               the truth. */
+            ToonFilter_Set(!ToonFilter_IsOn());
             break;
         }
     }
