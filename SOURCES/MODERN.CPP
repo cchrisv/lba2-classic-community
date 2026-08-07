@@ -28,6 +28,14 @@ static S32 s_boom = 11000;
 static S32 s_facing = 0; /* body facing steered by A/D (0..4095) */
 static S32 s_synced = FALSE;
 static S32 s_lastCube = -2;
+/* Dirty state for exterior AffScene: without AFF_ALL_FLIP the terrain mesh
+   stays at the last full flip while CameraCenter moves the eye — hero looks
+   buried in the ground the moment you leave the house. */
+static S32 s_forceApply = TRUE;
+static S32 s_prevHX = 0, s_prevHY = 0, s_prevHZ = 0;
+static S32 s_prevYaw = -1, s_prevPitch = -1, s_prevBoom = -1;
+static S32 s_eyeLift = 0;
+static S32 s_groundSettling = 0;
 
 #ifndef MODERN_TURN_SPEED
 #define MODERN_TURN_SPEED 64 /* body steer per frame while A/D held */
@@ -117,12 +125,83 @@ void Modern_SyncFromWorld(void) {
         s_yaw = MODERN_ISO_FORWARD;
     }
     s_synced = TRUE;
+    s_forceApply = TRUE;
+    s_eyeLift = 0;
+    s_groundSettling = 0;
 }
 
 void Modern_Recenter(void) {
     /* Snap free-look behind the body facing. */
     s_yaw = Wrap4096(s_facing);
+    s_forceApply = TRUE;
     FirstTime = AFF_ALL_FLIP;
+}
+
+/* Same terrain awareness as UpdateFollowCameraExt: lift the eye when a hill
+   between camera and hero (or under the eye) would bury the sight line.
+   Essential right outside Twinsen's house. Always full strength — modern
+   free-look owns pitch, but an underground eye is worse than a slight re-aim. */
+static void Modern_GroundClear(T_OBJ_3D *hero) {
+    S32 hx, hy, hz, ex, ey, ez, targetEyeY, targetLift, d, effLift;
+    static const S32 marchFrac[] = {40, 55, 70, 85, 100};
+    S32 mi;
+
+    if (!FollowCamGround)
+        return;
+    if (CameraX < 0 OR CameraX > 32768 OR CameraZ < 0 OR CameraZ > 32768) {
+        s_groundSettling = 0;
+        return;
+    }
+
+    hx = hero->X;
+    hy = hero->Y;
+    hz = hero->Z;
+    ex = CameraX;
+    ey = CameraY;
+    ez = CameraZ;
+    targetEyeY = ey;
+
+    for (mi = 0; mi < 5; mi++) {
+        S32 f = marchFrac[mi];
+        S32 sx = hx + (ex - hx) * f / 100;
+        S32 sz = hz + (ez - hz) * f / 100;
+        S32 g, sightY, reqEyeY;
+        if (sx < 0 OR sx > 32768 OR sz < 0 OR sz > 32768)
+            continue;
+        g = PtrCalculAltitudeY(sx, sz);
+        sightY = hy + (ey - hy) * f / 100;
+        if (g + FollowCamGroundClearance > sightY) {
+            reqEyeY = hy + (g + FollowCamGroundClearance - hy) * 100 / f;
+            if (reqEyeY > targetEyeY)
+                targetEyeY = reqEyeY;
+        }
+    }
+
+    targetLift = targetEyeY - ey;
+    if (targetLift < 0)
+        targetLift = 0;
+    if (targetLift > FOLLOW_CAM_GROUND_MAX_LIFT)
+        targetLift = FOLLOW_CAM_GROUND_MAX_LIFT;
+
+    d = targetLift - s_eyeLift;
+    if (d > FOLLOW_CAM_GROUND_SNAP OR d < -FOLLOW_CAM_GROUND_SNAP) {
+        S32 step = d / FOLLOW_CAM_GROUND_EASE;
+        if (step >= 0 AND step < FOLLOW_CAM_GROUND_MIN_STEP)
+            step = FOLLOW_CAM_GROUND_MIN_STEP;
+        else if (step < 0 AND step > -FOLLOW_CAM_GROUND_MIN_STEP)
+            step = -FOLLOW_CAM_GROUND_MIN_STEP;
+        s_eyeLift += step;
+    } else {
+        s_eyeLift = targetLift;
+    }
+
+    s_groundSettling = (s_eyeLift != targetLift) ? 1 : 0;
+
+    effLift = s_eyeLift;
+    if (effLift > 0) {
+        SetPosCamera(ex, ey + effLift, ez);
+        SetTargetCamera(VueOffsetX, VueOffsetY, VueOffsetZ, GammaCam);
+    }
 }
 
 void Modern_UpdateLook(void) {
@@ -220,6 +299,7 @@ void Modern_UpdateLook(void) {
 
 void Modern_ApplyCamera(void) {
     T_OBJ_3D *hero;
+    S32 dirty;
 
     if (!Modern_Active())
         return;
@@ -228,6 +308,14 @@ void Modern_ApplyCamera(void) {
     EnsureSynced();
 
     hero = &ListObjet[NumObjFollow].Obj;
+
+    dirty = s_forceApply
+            OR hero->X != s_prevHX OR hero->Y != s_prevHY OR hero->Z != s_prevHZ
+            OR s_yaw != s_prevYaw OR s_pitch != s_prevPitch OR s_boom != s_prevBoom
+            OR s_groundSettling;
+    if (!dirty)
+        return;
+    s_forceApply = FALSE;
 
     /* Look-at: hero, with a short lean along look yaw so framing matches the
        old DISTANCE_VISEE feel without coupling yaw to hero.Beta. */
@@ -248,6 +336,19 @@ void Modern_ApplyCamera(void) {
     FollowCamBaseDist = s_boom;
 
     CameraCenter(3);
+    Modern_GroundClear(hero);
+
+    /* Exterior terrain only rebuilds on AFF_ALL_FLIP. FollowCam always set this
+       when dirty; skipping it is what buried Twinsen the moment the house exit
+       cube loaded and modern moved the eye. */
+    FirstTime = AFF_ALL_FLIP;
+
+    s_prevHX = hero->X;
+    s_prevHY = hero->Y;
+    s_prevHZ = hero->Z;
+    s_prevYaw = s_yaw;
+    s_prevPitch = s_pitch;
+    s_prevBoom = s_boom;
 }
 
 S32 Modern_TryDrive(void *p) {
