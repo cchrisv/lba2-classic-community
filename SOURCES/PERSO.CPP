@@ -1,5 +1,6 @@
 #include "C_EXTERN.H"
 #include "INPUT_INTENT.H"
+#include "KBM.H"
 #include "LIFECYCLE_SAVE.H"
 #include "IMAGE_LOAD.H"
 
@@ -994,6 +995,7 @@ restartloop:
         LifecycleSave_BeginMainLoopPump();
         MyGetInput();
         LifecycleSave_EndMainLoopPump();
+        Kbm_AugmentInput(); /* LMB → attack while the modern KBM pack is on */
 
         if (Window_QuitRequested()) {
             LifecycleSave_QuitAndTerminate();

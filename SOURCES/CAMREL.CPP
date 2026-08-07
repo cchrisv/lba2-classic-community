@@ -47,6 +47,41 @@ S32 CamRel_TargetBeta(S32 camForward, float stickDeg) {
     return (camForward + CamRel_StickDegreesToOffset(stickDeg)) & 4095;
 }
 
+S32 CamRel_KeyboardDegrees(U32 joyBits) {
+    /* joyBits is Input & (I_UP|I_DOWN|I_LEFT|I_RIGHT). Opposing axes cancel. */
+    S32 up = (joyBits & 1) != 0;      /* I_UP */
+    S32 down = (joyBits & 2) != 0;    /* I_DOWN */
+    S32 left = (joyBits & 4) != 0;    /* I_LEFT */
+    S32 right = (joyBits & 8) != 0;   /* I_RIGHT */
+
+    if (up && down) {
+        up = 0;
+        down = 0;
+    }
+    if (left && right) {
+        left = 0;
+        right = 0;
+    }
+    if (!up && !down && !left && !right)
+        return -1;
+
+    if (up && right)
+        return 45;
+    if (up && left)
+        return 135;
+    if (down && left)
+        return 225;
+    if (down && right)
+        return 315;
+    if (up)
+        return 90;
+    if (left)
+        return 180;
+    if (down)
+        return 270;
+    return 0; /* right */
+}
+
 S32 CamRel_LerpBeta(S32 current, S32 target, S32 divisor, S32 minStep,
                     S32 threshold) {
     S32 cur = current & 4095;
@@ -149,17 +184,26 @@ S32 CamRel_TryDrive(void *p) {
     T_OBJET *ptrobj = (T_OBJET *)p;
     S16 lx, ly;
     float deg;
+    S32 keyDeg;
     S32 target;
     S32 allowWalk;
+    S32 fromStick;
 
     if (EdgeModeBlocks(ptrobj))
         return FALSE;
-    if (!StickPastDeadzone(&lx, &ly))
-        return FALSE;
 
-    /* atan2(-y, x): 0° = east, 90° = north. Same convention as
-       ApplyStickDirection (JOYSTICK.CPP). */
-    deg = atan2f((float)-ly, (float)lx) * (180.0f / (float)M_PI);
+    fromStick = StickPastDeadzone(&lx, &ly);
+    if (fromStick) {
+        /* atan2(-y, x): 0° = east, 90° = north. Same convention as
+           ApplyStickDirection (JOYSTICK.CPP). */
+        deg = atan2f((float)-ly, (float)lx) * (180.0f / (float)M_PI);
+    } else {
+        /* Keyboard / D-pad: same heading math, bits → degrees. */
+        keyDeg = CamRel_KeyboardDegrees(Input & (I_UP | I_DOWN | I_LEFT | I_RIGHT));
+        if (keyDeg < 0)
+            return FALSE;
+        deg = (float)keyDeg;
+    }
 
     target = CamRel_TargetBeta(CamRel_CameraForward(BetaCam), deg);
 

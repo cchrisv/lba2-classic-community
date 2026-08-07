@@ -48,20 +48,32 @@ recenters behind the hero. Tunables in `lba2.cfg`:
 
 ### Gamepad left stick — camera-relative locomotion (P2, off by default)
 
-When `camrel 1` is set, exterior scenes take the left stick out of the 8-way
-digitiser and drive the hero from the raw axes ([SOURCES/CAMREL.CPP](../SOURCES/CAMREL.CPP)):
-the stick's screen-space direction becomes a target heading relative to
-`BetaCam`, the hero turns toward it with the same tight rotational lerp the
-manual camera orbit uses, and deflection walks forward. Keyboard and D-pad stay
-body-relative (tank). Climbing, vehicles, interiors, cinema, equipment modes (jetpack / protopack /
-…) and jetpack hover (`ARRIMAGE`) release the stick back to the digitiser so
-those shipping paths — which still read `I_UP` from Input before camrel runs —
-keep working. Mid-jump **keeps** ownership and freezes turn (matching
-`ManualRealAngle`'s jump freeze) so the digitiser cannot inject tank LEFT/RIGHT
-under the hero in the air. Camera zones keep ownership and use the zone's
-`BetaCam` — that *is* the per-state handling. Pair with `intent 1` for the full
-modern control pack (walk/run from stick magnitude). Off by default so Classic
-comparisons and AT-4 stay meaningful while it is tuned.
+When `camrel 1` is set, exterior scenes drive the hero from camera-relative
+heading ([SOURCES/CAMREL.CPP](../SOURCES/CAMREL.CPP)): stick axes when live,
+otherwise keyboard/D-pad `I_JOY` bits mapped to the same degrees. The hero turns
+toward that heading with the tight ManualCamera orbit lerp and walks forward.
+Climbing, vehicles, interiors, cinema, equipment modes (jetpack / protopack / …)
+and jetpack hover (`ARRIMAGE`) release the stick digitiser so those shipping
+paths keep working. Mid-jump **keeps** ownership and freezes turn. Off by
+default so Classic comparisons and AT-4 stay meaningful while it is tuned.
+
+### Modern keyboard + mouse pack (`kbm 1`)
+
+Applies a common third-person adventure layout and turns on camrel, intent, Auto
+camera, free mouse look, and a lower over-shoulder elevation:
+
+| Input | Action |
+|-------|--------|
+| WASD (arrows still work) | Camera-relative move |
+| Mouse / trackpad | Free look (orbit + tilt; no RMB hold) |
+| Shift | Run |
+| LMB or Alt | Attack |
+| Space | Jump / comportement action |
+| E | Talk / search |
+| Tab or I | Inventory |
+| H | Holomap |
+
+`kbm 0` restores the classic keyboard defaults and RMB-drag mouse orbit.
 
 ### Gamepad right stick
 

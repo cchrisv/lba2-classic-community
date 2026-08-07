@@ -53,6 +53,21 @@ static void test_target_chirality(void) {
     EXPECT_EQ(CamRel_TargetBeta(1024, 180.0f), 2048);
 }
 
+static void test_keyboard_degrees(void) {
+    /* Bits match INPUT.H: I_UP=1 I_DOWN=2 I_LEFT=4 I_RIGHT=8. */
+    EXPECT_EQ(CamRel_KeyboardDegrees(0), -1);
+    EXPECT_EQ(CamRel_KeyboardDegrees(1), 90);          /* up */
+    EXPECT_EQ(CamRel_KeyboardDegrees(8), 0);           /* right */
+    EXPECT_EQ(CamRel_KeyboardDegrees(2), 270);         /* down */
+    EXPECT_EQ(CamRel_KeyboardDegrees(4), 180);         /* left */
+    EXPECT_EQ(CamRel_KeyboardDegrees(1 | 8), 45);      /* up+right */
+    EXPECT_EQ(CamRel_KeyboardDegrees(1 | 4), 135);     /* up+left */
+    EXPECT_EQ(CamRel_KeyboardDegrees(2 | 4), 225);     /* down+left */
+    EXPECT_EQ(CamRel_KeyboardDegrees(2 | 8), 315);     /* down+right */
+    EXPECT_EQ(CamRel_KeyboardDegrees(1 | 2), -1);      /* up+down cancel */
+    EXPECT_EQ(CamRel_KeyboardDegrees(4 | 8), -1);      /* left+right cancel */
+}
+
 static void test_lerp_settles(void) {
     EXPECT_EQ(CamRel_LerpBeta(100, 100, 2, 3, 10), 100);
     EXPECT_EQ(CamRel_LerpBeta(100, 105, 2, 3, 10), 105);
@@ -69,6 +84,7 @@ int main(void) {
     test_camera_forward();
     test_stick_offset_matches_tank_turn();
     test_target_chirality();
+    test_keyboard_degrees();
     test_lerp_settles();
 
     if (g_fails) {

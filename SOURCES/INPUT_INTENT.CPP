@@ -2,6 +2,10 @@
 #include "INPUT_INTENT.H"
 #include "INPUT.H"
 #include "JOYSTICK.H"
+#include "KBM.H"
+
+#include <SYSTEM/KEYBOARD.H>
+#include <SYSTEM/KEYBOARD_KEYS.H>
 
 /* P2 input-intent layer. See INPUT_INTENT.H for the model and
    research/P2-behaviour-lease-design-v2.md for why each guard exists. */
@@ -186,6 +190,11 @@ static S32 DesiredComportement(void) {
         s_aggressiveHold--;
         return C_AGRESSIF;
     }
+
+    /* Keyboard run: Shift, when the modern KBM pack has freed it from
+       inventory. Stick magnitude still drives the pad path. */
+    if (KbmPackEnabled && (CheckKey(K_SHIFT) || CheckKey(K_SHIFT_RIGHT)))
+        return C_SPORTIF;
 
     return (StickMagnitudePct() >= RUN_THRESHOLD_PCT) ? C_SPORTIF : C_NORMAL;
 }

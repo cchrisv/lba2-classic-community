@@ -17,6 +17,7 @@
 #include "../CONFIG.H"
 #include "../INPUT_INTENT.H"
 #include "../CAMREL.H"
+#include "../KBM.H"
 #include "../GAMEMENU.H"
 #include "../MUSIC.H"
 #include "../AMBIANCE.H"
@@ -1825,6 +1826,25 @@ static void cmd_camrel(int argc, const char *argv[]) {
                   (int)CamRelEnabled, (int)CamRel_OwnsLeftStick());
 }
 
+/* Modern keyboard+mouse pack: WASD cam-rel, free mouse look, Shift=run, LMB
+   attack, over-shoulder Auto camera. */
+static void cmd_kbm(int argc, const char *argv[]) {
+    if (argc >= 2) {
+        if (strcmp(argv[1], "0") && strcmp(argv[1], "1")) {
+            Console_Print("kbm: expected 0 or 1 (got '%s')", argv[1]);
+            return;
+        }
+        if (argv[1][0] == '1')
+            Kbm_Apply();
+        else
+            Kbm_Restore();
+    }
+    Console_Print("kbm = %d (camrel=%d intent=%d follow=%d mouse_drag=%d)",
+                  (int)KbmPackEnabled, (int)CamRelEnabled,
+                  (int)IntentLayerEnabled, (int)FollowCamera,
+                  (int)FlagMouseCameraDrag);
+}
+
 static void cmd_behaviour(int argc, const char *argv[]) {
     if (argc >= 2) {
         S32 n = atoi(argv[1]);
@@ -2225,10 +2245,15 @@ void Console_RegisterAll(void) {
                               "Drives behaviour from movement/attack intent instead of the wheel. "
                               "'stats' reports refused intent while a script owns the mode.");
     Console_RegisterCommandEx("camrel", cmd_camrel,
-                              "P2 camera-relative left-stick locomotion (off by default)",
+                              "P2 camera-relative locomotion (off by default)",
                               "camrel [0|1]",
-                              "Exterior only: left stick faces a screen-space heading and walks. "
-                              "Keyboard and D-pad stay tank. Pair with 'intent 1' for modern controls.");
+                              "Exterior: left stick or keyboard/D-pad faces a screen-space heading "
+                              "and walks. Pair with 'intent 1', or use 'kbm 1' for the full pack.");
+    Console_RegisterCommandEx("kbm", cmd_kbm,
+                              "Modern keyboard+mouse control pack (off by default)",
+                              "kbm [0|1]",
+                              "WASD cam-rel move, free mouse look, Shift=run, LMB/Alt=attack, E=talk, "
+                              "Tab=inventory, Auto camera over-shoulder. 'kbm 0' restores classic keys.");
     Console_RegisterCommandEx("weapon", cmd_weapon, "Read/set hero active weapon",
                               "weapon [n]", "Sets the Weapon global (1=magic ball). Ammo/inventory may need vargame.");
     Console_RegisterCommandEx("varcube", cmd_varcube, "Read/set a scene (cube) Life variable",
