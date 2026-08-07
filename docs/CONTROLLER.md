@@ -81,7 +81,7 @@ see a coherent `Comportement`.
 |-------|--------|
 | W / A / S / D | Camera-relative move with momentum; face move direction (analog stick magnitude scales speed) |
 | Q / E | Strafe left / right (facing unchanged) |
-| Mouse / trackpad | Free look (orbit + tilt); soft yaw assist on pure W; soft XZ lag + jump Y-hold + sprint boom |
+| Mouse / trackpad | Free look (orbit + tilt); soft behind-assist on pure W only (&lt;90°); jump Y-hold; building clearance |
 | Shift | Hold to run (soft speed cap + Sportif File3D) |
 | LMB or Alt | Attack |
 | Space | Jump (classic SAUTE; coyote + buffer on takeoff) |

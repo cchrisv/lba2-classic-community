@@ -15,6 +15,7 @@
 
 #include "3DEXT/VAR_EXT.H"
 #include "3DEXT/EXTERN.H"
+#include "3DEXT/MAPTOOLS.H" /* SearchCameraPos — decor / building clearance */
 
 #include <SYSTEM/MOUSE.H>
 #include <SYSTEM/WINDOW.H>
@@ -373,9 +374,15 @@ static S32 AccelStep(void) {
     return (CubeMode == CUBE_EXTERIEUR) ? MODERN_ACCEL : MODERN_ACCEL_IN;
 }
 
-/* Soft ease camera yaw toward facing — pure forward only. */
+/* Soft ease camera yaw toward facing — pure camera-forward only.
+   Never chase when |error| > ~90°: walking toward the lens used to spin
+   the rig 180° ("randomly behind then forward"). Hold angle instead; the
+   player recenters with MMB / I_CAMERA. */
+#ifndef MODERN_YAW_FOLLOW_MAX
+#define MODERN_YAW_FOLLOW_MAX 768 /* ~67° — refuse larger corrections */
+#endif
 static void LakituAssist(S32 pureForward) {
-    S32 d, step;
+    S32 d, step, ad;
 
     if (CubeMode != CUBE_EXTERIEUR)
         return;
@@ -385,7 +392,10 @@ static void LakituAssist(S32 pureForward) {
         return;
 
     d = AngleDiff(s_yaw, s_facing);
-    if (d > -MODERN_YAW_FOLLOW_MIN AND d < MODERN_YAW_FOLLOW_MIN) {
+    ad = Abs32(d);
+    if (ad > MODERN_YAW_FOLLOW_MAX)
+        return;
+    if (ad < MODERN_YAW_FOLLOW_MIN) {
         s_yaw = Wrap4096(s_facing);
         return;
     }
@@ -1081,12 +1091,17 @@ void Modern_ApplyCamera(void) {
         return;
     s_forceApply = FALSE;
 
-    tx = s_camLagX;
+    /* Lock look-at to the hero (no XZ lag into walls/doors). Y still eases. */
+    tx = hero->X;
     ty = s_camLagY;
-    tz = s_camLagZ;
+    tz = hero->Z;
     viewY = ty;
+    s_camLagX = tx;
+    s_camLagZ = tz;
 
-    Rotate(0, DISTANCE_VISEE / 2, s_yaw);
+    /* Small forward lean only — large DISTANCE_VISEE/2 pivots shoved the
+       eye through building shells when approaching doors. */
+    Rotate(0, DISTANCE_VISEE / 6, s_yaw);
     VueOffsetX = tx + X0;
     VueOffsetY = viewY;
     VueOffsetZ = tz + Z0;
@@ -1101,7 +1116,17 @@ void Modern_ApplyCamera(void) {
     AddBetaCam = Wrap4096(s_yaw - hero->Beta);
     FollowCamBaseDist = s_boomBase;
 
+    /* flag 3 skips SearchCameraPos — call it ourselves so the eye lifts
+       out of decor ZVs (house walls) instead of clipping through. */
     CameraCenter(3);
+    if (!CameraZone
+            AND SearchCameraPos(hero->X, hero->Y, hero->Z, s_yaw, 1)) {
+        SetPosCamera(CamPosX, CamPosY, CamPosZ);
+        SetTargetCamera(VueOffsetX, VueOffsetY, VueOffsetZ, GammaCam);
+    }
+    /* Restore look pitch — SearchCameraPos may rewrite AlphaCam for the
+       clearance solve; mouse / modern pitch stays authoritative. */
+    AlphaCam = s_pitch + dipPitch;
     Modern_GroundClear(hero);
 
     FirstTime = AFF_ALL_FLIP;
