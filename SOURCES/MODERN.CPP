@@ -19,6 +19,7 @@
 #include <SYSTEM/KEYBOARD_KEYS.H>
 #include <3D/GETANG2D.H>
 #include <SDL3/SDL_keyboard.h>
+#include <math.h>
 
 /* Independent look state — never written as AddBetaCam+hero.Beta. */
 S32 ModernEnabled = FALSE;
@@ -40,16 +41,29 @@ static S32 s_groundSettling = 0;
 static S32 s_prevJumpKey = 0;
 static S32 s_lookIdleFrames = 0;
 static S32 s_wasMoving = 0;
+static S32 s_pendingRun = -1; /* -1 none; else C_NORMAL / C_SPORTIF deferred */
 
-/* Lakitu-style soft follow: ease yaw toward facing after look goes idle. */
+/* Turn lerp — softer than CamRel's divisor 2 so Mario face-and-run isn't snappy. */
+#ifndef MODERN_ROT_DIVISOR
+#define MODERN_ROT_DIVISOR 5
+#endif
+#ifndef MODERN_ROT_MIN_STEP
+#define MODERN_ROT_MIN_STEP 4
+#endif
+#ifndef MODERN_ROT_THRESHOLD
+#define MODERN_ROT_THRESHOLD 12
+#endif
+
+/* Lakitu: only while holding pure camera-forward. Lateral input + yaw follow
+   forms a feedback spiral (A turns facing, assist rotates cam, A retargets). */
 #ifndef MODERN_LOOK_IDLE_FRAMES
-#define MODERN_LOOK_IDLE_FRAMES 25
+#define MODERN_LOOK_IDLE_FRAMES 30
 #endif
 #ifndef MODERN_YAW_FOLLOW_DIV
-#define MODERN_YAW_FOLLOW_DIV 12
+#define MODERN_YAW_FOLLOW_DIV 18
 #endif
 #ifndef MODERN_YAW_FOLLOW_MIN
-#define MODERN_YAW_FOLLOW_MIN 8
+#define MODERN_YAW_FOLLOW_MIN 6
 #endif
 
 /* Iso screen-up — same constant as CamRel (LongProjectPointIso). */
@@ -124,14 +138,38 @@ static S32 InJumpAnim(T_OBJET *ptrobj) {
            OR ptrobj->GenAnim == GEN_ANIM_SAUTE_DROIT;
 }
 
-/* File3D sync for scripts (LF_COMPORTEMENT_HERO). Not a comportement wheel. */
-static void SyncRunFile3D(S32 runHeld) {
+/* File3D sync for scripts (LF_COMPORTEMENT_HERO). Not a comportement wheel.
+   SetComportement reloads body/anim — defer while busy so Shift doesn't hitch
+   every press mid-stride. */
+static void SyncRunFile3D(S32 runHeld, S32 busy) {
+    S32 want;
+
     if (Comportement != C_NORMAL AND Comportement != C_SPORTIF)
         return;
-    if (runHeld AND Comportement == C_NORMAL)
-        SetComportement(C_SPORTIF);
-    else if (!runHeld AND Comportement == C_SPORTIF)
-        SetComportement(C_NORMAL);
+
+    want = runHeld ? C_SPORTIF : C_NORMAL;
+    if ((S32)Comportement == want) {
+        s_pendingRun = -1;
+        return;
+    }
+    if (busy) {
+        s_pendingRun = want;
+        return;
+    }
+    SetComportement((U8)want);
+    s_pendingRun = -1;
+}
+
+static void ApplyPendingRun(void) {
+    if (s_pendingRun < 0)
+        return;
+    if (Comportement != C_NORMAL AND Comportement != C_SPORTIF) {
+        s_pendingRun = -1;
+        return;
+    }
+    if ((S32)Comportement != s_pendingRun)
+        SetComportement((U8)s_pendingRun);
+    s_pendingRun = -1;
 }
 
 static void TryJump(T_OBJET *ptrobj) {
@@ -176,13 +214,13 @@ static void TryJump(T_OBJET *ptrobj) {
     LastJoyFlag = FALSE;
 }
 
-/* Soft ease camera yaw toward body facing while moving and look is idle. */
-static void LakituAssist(S32 moving) {
+/* Soft ease camera yaw toward facing — pure forward only (see s_lookIdle). */
+static void LakituAssist(S32 pureForward) {
     S32 d, step;
 
     if (CubeMode != CUBE_EXTERIEUR)
         return;
-    if (!moving)
+    if (!pureForward)
         return;
     if (s_lookIdleFrames < MODERN_LOOK_IDLE_FRAMES)
         return;
@@ -237,6 +275,7 @@ void Modern_SyncFromWorld(void) {
     s_prevJumpKey = 0;
     s_lookIdleFrames = 0;
     s_wasMoving = 0;
+    s_pendingRun = -1;
 }
 
 void Modern_Recenter(void) {
@@ -454,19 +493,20 @@ S32 Modern_UpdatePlayer(void *p) {
     T_OBJET *ptrobj = (T_OBJET *)p;
     S16 lx = 0, ly = 0;
     S32 fromStick;
-    S32 wantFwd, wantBack, wantLeft, wantRight;
     S32 strafeL, strafeR;
-    S32 camMove;
-    S32 mx, mz;
     S32 moveYaw;
     S32 attacking;
+    S32 keyDeg;
+    S32 isIso;
+    S32 backpedal;
+    S32 hasCamMove;
+    S32 target;
+    S32 pureForward;
+    float deg;
 
     if (!CanOwn(ptrobj))
         return FALSE;
     EnsureSynced();
-
-    /* Hold Shift → Sportif File3D (run anims). Scripts still see Comportement. */
-    SyncRunFile3D(ShiftDown());
 
     TryJump(ptrobj);
 
@@ -487,97 +527,79 @@ S32 Modern_UpdatePlayer(void *p) {
         return TRUE;
     }
 
-    wantFwd = (Input & I_UP) != 0;
-    wantBack = (Input & I_DOWN) != 0;
-    wantLeft = (Input & I_LEFT) != 0;
-    wantRight = (Input & I_RIGHT) != 0;
     strafeL = CheckKey(K_Q) ? 1 : 0;
     strafeR = CheckKey(K_E) ? 1 : 0;
-
-    fromStick = StickPastDeadzone(&lx, &ly);
-    if (fromStick) {
-        /* Stick is camera-relative (Mario): X = strafe-on-screen, Y = forward. */
-        wantLeft = wantRight = wantFwd = wantBack = 0;
-        if (lx < -JoystickDeadzone / 2)
-            wantLeft = 1;
-        else if (lx > JoystickDeadzone / 2)
-            wantRight = 1;
-        if (ly < -JoystickDeadzone / 2)
-            wantFwd = 1;
-        else if (ly > JoystickDeadzone / 2)
-            wantBack = 1;
-    }
-
-    if (wantFwd && wantBack) {
-        wantFwd = 0;
-        wantBack = 0;
-    }
-    if (wantLeft && wantRight) {
-        wantLeft = 0;
-        wantRight = 0;
-    }
     if (strafeL && strafeR) {
         strafeL = 0;
         strafeR = 0;
     }
 
-    /* Indoors: camera yaw is iso screen-up. Outdoors: free-look s_yaw. */
-    moveYaw = (CubeMode == CUBE_EXTERIEUR) ? s_yaw : MODERN_ISO_FORWARD;
-
-    mx = 0;
-    mz = 0;
-    camMove = 0;
-
-    /* WASD / stick → camera-relative vector; face that direction (Mario). */
-    if (wantFwd) {
-        Rotate(0, 1024, moveYaw);
-        mx += X0;
-        mz += Z0;
-        camMove = 1;
-    }
-    if (wantBack) {
-        Rotate(0, 1024, Wrap4096(moveYaw + 2048));
-        mx += X0;
-        mz += Z0;
-        camMove = 1;
-    }
-    if (wantLeft) {
-        Rotate(0, 1024, Wrap4096(moveYaw + 1024));
-        mx += X0;
-        mz += Z0;
-        camMove = 1;
-    }
-    if (wantRight) {
-        Rotate(0, 1024, Wrap4096(moveYaw - 1024));
-        mx += X0;
-        mz += Z0;
-        camMove = 1;
+    /* Cam-relative heading via CamRel helpers (host-tested indoors + out).
+       Keyboard wins over stick drift. */
+    keyDeg = CamRel_KeyboardDegrees(Input & (I_UP | I_DOWN | I_LEFT | I_RIGHT));
+    fromStick = StickPastDeadzone(&lx, &ly);
+    hasCamMove = 0;
+    deg = 0.0f;
+    if (keyDeg >= 0) {
+        deg = (float)keyDeg;
+        fromStick = FALSE;
+        hasCamMove = 1;
+    } else if (fromStick) {
+        deg = atan2f((float)-ly, (float)lx) * (180.0f / (float)M_PI);
+        hasCamMove = 1;
     }
 
-    if (camMove) {
-        s_facing = GetAngle2D(0, 0, mx, mz) & 4095;
-        ptrobj->Obj.Beta = s_facing;
+    isIso = (CubeMode != CUBE_EXTERIEUR);
+    moveYaw = isIso ? MODERN_ISO_FORWARD : s_yaw;
+
+    /* Indoors: pure S backpedals (CamRel / iso convention). Outdoors Mario:
+       S is face-and-run toward camera. */
+    backpedal = isIso && !fromStick && keyDeg == 270;
+
+    /* Apply deferred run swap while idle so Shift doesn't hitch mid-stride. */
+    if (!hasCamMove && !strafeL && !strafeR)
+        ApplyPendingRun();
+    SyncRunFile3D(ShiftDown(), hasCamMove || strafeL || strafeR || s_wasMoving);
+
+    if (hasCamMove) {
+        if (backpedal)
+            target = moveYaw;
+        else
+            target = CamRel_TargetBeta(moveYaw, deg);
+
+        s_facing = target;
+        ptrobj->Obj.Beta = CamRel_LerpBeta(ptrobj->Obj.Beta, target,
+                                           MODERN_ROT_DIVISOR,
+                                           MODERN_ROT_MIN_STEP,
+                                           MODERN_ROT_THRESHOLD);
 
         if (Pushing)
             InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
         else if (Input & I_ESQUIVE) {
             if (ptrobj->FlagAnim != ANIM_ALL_THEN)
-                InitAnim(GEN_ANIM_ESQUIVE_AVANT, ANIM_ALL_THEN, NUM_PERSO);
-        } else
+                InitAnim(backpedal ? GEN_ANIM_ESQUIVE_ARRIERE
+                                   : GEN_ANIM_ESQUIVE_AVANT,
+                         ANIM_ALL_THEN, NUM_PERSO);
+        } else if (backpedal)
+            InitAnim(GEN_ANIM_RECULE, ANIM_REPEAT, NUM_PERSO);
+        else
             InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
 
-        LakituAssist(TRUE);
+        pureForward = !fromStick && keyDeg == 90;
+        LakituAssist(pureForward);
         s_wasMoving = 1;
         LastJoyFlag = TRUE;
         return TRUE;
     }
 
-    /* Q/E body strafe: move sideways, keep s_facing. Engine walks along Beta,
-       so aim Beta at strafe heading for displacement only. */
+    /* Q/E body strafe: lerp Beta to sidestep heading; s_facing unchanged. */
     if (strafeL OR strafeR) {
-        S32 strafeYaw = strafeL ? Wrap4096(s_facing + 1024)
-                                : Wrap4096(s_facing - 1024);
-        ptrobj->Obj.Beta = strafeYaw;
+        target = strafeL ? Wrap4096(s_facing + 1024)
+                         : Wrap4096(s_facing - 1024);
+        ptrobj->Obj.Beta = CamRel_LerpBeta(ptrobj->Obj.Beta, target,
+                                           MODERN_ROT_DIVISOR,
+                                           MODERN_ROT_MIN_STEP,
+                                           MODERN_ROT_THRESHOLD);
         if (Pushing)
             InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
         else
@@ -587,8 +609,11 @@ S32 Modern_UpdatePlayer(void *p) {
         return TRUE;
     }
 
-    /* Idle — restore facing after strafe, stop walk loop. */
-    ptrobj->Obj.Beta = s_facing;
+    /* Idle — ease facing back after strafe, stop walk loop. */
+    ptrobj->Obj.Beta = CamRel_LerpBeta(ptrobj->Obj.Beta, s_facing,
+                                       MODERN_ROT_DIVISOR,
+                                       MODERN_ROT_MIN_STEP,
+                                       MODERN_ROT_THRESHOLD);
     if (s_wasMoving
             OR ptrobj->GenAnim == GEN_ANIM_MARCHE
             OR ptrobj->GenAnim == GEN_ANIM_RECULE

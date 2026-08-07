@@ -76,10 +76,10 @@ see a coherent `Comportement`.
 
 | Input | Action |
 |-------|--------|
-| W / A / S / D | Camera-relative move; face move direction |
+| W / A / S / D | Camera-relative move; face move direction (indoors: S backpedals) |
 | Q / E | Strafe left / right (facing unchanged) |
-| Mouse / trackpad | Free look (orbit + tilt) |
-| Shift | Hold to run |
+| Mouse / trackpad | Free look (orbit + tilt); soft follow only on pure W) |
+| Shift | Hold to run (File3D swap deferred until idle to avoid hitch) |
 | LMB or Alt | Attack |
 | Space | Jump (always) |
 | F | Talk / search |
