@@ -77,9 +77,9 @@ movement is body-relative with strafe (W/S move, A/D steer, Q/E strafe).
 | A / D | Steer (turn) |
 | Q / E | Strafe left / right |
 | Mouse / trackpad | Free look (orbit + tilt) |
-| Shift | Run |
+| Shift | Toggle run (Athletic on/off) |
 | LMB or Alt | Attack |
-| Space | Jump / comportement action |
+| Space | Jump (walk or run) |
 | F | Talk / search |
 | Tab or I | Inventory |
 | H | Holomap |

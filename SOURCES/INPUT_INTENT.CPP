@@ -23,6 +23,9 @@ static S32 s_aggressiveHold = 0;      /* ticks left before auto-returning */
 /* Why the last refusal happened. Tuning needs this: "refused 41 times" is not
    actionable, "refused because Move != MOVE_MANUAL" is. */
 static const char *s_lastRefusal = "none";
+/* KBM Shift run latch: edge-toggles Athletic on/off (hold felt wrong for KB). */
+static S32 s_runToggle = FALSE;
+static S32 s_prevShift = FALSE;
 
 /* Ticks Aggressive lingers after the last attack input. Long enough that a combo
    does not flicker the mode between blows, short enough that walking away from a
@@ -47,6 +50,8 @@ void Intent_PlayerTookMode(void) {
 void Intent_ResetOwnership(void) {
     s_scriptOwns = FALSE;
     s_aggressiveHold = 0;
+    s_runToggle = FALSE;
+    s_prevShift = FALSE;
 }
 
 S32 Intent_ScriptOwns(void) {
@@ -191,10 +196,24 @@ static S32 DesiredComportement(void) {
         return C_AGRESSIF;
     }
 
-    /* Keyboard run: Shift, when the modern KBM pack has freed it from
-       inventory. Stick magnitude still drives the pad path. */
-    if (KbmPackEnabled && (CheckKey(K_SHIFT) || CheckKey(K_SHIFT_RIGHT)))
-        return C_SPORTIF;
+    /* Keyboard run: Shift toggles Athletic while the KBM pack is on
+       (inventory moved to Tab). Stick magnitude still drives hold-to-run
+       on the pad. Explicit F5/F6 sync the latch so they are not undone. */
+    if (KbmPackEnabled) {
+        S32 shift = CheckKey(K_SHIFT) || CheckKey(K_SHIFT_RIGHT);
+        if (Input & I_NORMAL)
+            s_runToggle = FALSE;
+        if (Input & I_SPORTIF)
+            s_runToggle = TRUE;
+        if (shift && !s_prevShift)
+            s_runToggle = !s_runToggle;
+        s_prevShift = shift;
+        if (s_runToggle)
+            return C_SPORTIF;
+    } else {
+        s_runToggle = FALSE;
+        s_prevShift = FALSE;
+    }
 
     return (StickMagnitudePct() >= RUN_THRESHOLD_PCT) ? C_SPORTIF : C_NORMAL;
 }

@@ -14,9 +14,9 @@ extern "C" {
  *   A/D      steer (turn body)
  *   Q/E      strafe left / right
  *   Mouse    free look (independent orbit camera)
- *   Shift    run
+ *   Shift    toggle run (Athletic)
  *   LMB/Alt  attack
- *   Space    jump / comportement action
+ *   Space    jump (walk or run); talk/search stays on F
  *   F        talk / search
  *   Tab / I  inventory
  *   H        holomap

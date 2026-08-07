@@ -2,6 +2,7 @@
 #include "INPUT_INTENT.H"
 #include "CAMREL.H"
 #include "MODERN.H"
+#include "KBM.H"
 
 #include "DEMO_SEED.H"
 #include "SAVEGAME.H"
@@ -4056,6 +4057,13 @@ void DoDir(U8 numobj) {
         if (numobj == NUM_PERSO) /* protection anim speciales */
         {
             switch (Comportement) {
+            case C_NORMAL:
+                /* KBM pack: Space is jump even while walking. Zone interact
+                   stays on F (I_ACTION_ALWAYS). Classic Space→ActionNormal
+                   remains for non-KBM sessions via the default case. */
+                if (!KbmPackEnabled)
+                    goto comportement_default_action;
+                /* fall through into shared jump */
             case C_SPORTIF:
             case C_SCAPH_INT_SPOR: // Scaphandre Sportif Interieur
             case C_SCAPH_EXT_SPOR: // Scaphandre Sportif Exterieur
@@ -4202,6 +4210,7 @@ void DoDir(U8 numobj) {
                 }
 
             default:
+            comportement_default_action:
                 if ((Input & I_ACTION_M)
                         AND !(ptrobj->WorkFlags & ANIM_MASTER_GRAVITY)
                             AND(ptrobj->FlagAnim != ANIM_ALL_THEN)
