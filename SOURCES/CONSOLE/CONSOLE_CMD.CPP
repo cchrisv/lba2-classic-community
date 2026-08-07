@@ -2273,13 +2273,13 @@ void Console_RegisterAll(void) {
     Console_RegisterCommandEx("kbm", cmd_kbm,
                               "Modern keyboard+mouse control pack (off by default)",
                               "kbm [0|1]",
-                              "Enables the MODERN camera+loco path: WASD camera-relative move, free "
-                              "mouse look, Shift=run, LMB/Alt=attack, E=talk, Tab=inventory. "
+                              "Enables MODERN controls: W/S move, A/D steer, Q/E strafe, free "
+                              "mouse look, Shift=run, LMB/Alt=attack, F=talk, Tab=inventory. "
                               "'kbm 0' restores classic keys.");
     Console_RegisterCommandEx("modern", cmd_modern,
                               "Modern third-person camera+loco (off by default)",
                               "modern [0|1]",
-                              "Independent yaw/pitch camera and camera-space WASD/stick. "
+                              "Independent free-look camera; W/S move, A/D steer, Q/E strafe. "
                               "Preferred via 'kbm 1'. Does not reuse FollowCam or CamRel.");
     Console_RegisterCommandEx("weapon", cmd_weapon, "Read/set hero active weapon",
                               "weapon [n]", "Sets the Weapon global (1=magic ball). Ammo/inventory may need vargame.");

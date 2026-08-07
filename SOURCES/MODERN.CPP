@@ -14,6 +14,9 @@
 
 #include <SYSTEM/MOUSE.H>
 #include <SYSTEM/WINDOW.H>
+#include <SYSTEM/KEYBOARD.H>
+#include <SYSTEM/KEYBOARD_KEYS.H>
+#include <3D/GETANG2D.H>
 #include <math.h>
 
 /* Independent look state — never written as AddBetaCam+hero.Beta. */
@@ -22,8 +25,13 @@ S32 ModernEnabled = FALSE;
 static S32 s_yaw = 0;   /* world heading the camera looks along (0..4095) */
 static S32 s_pitch = 200;
 static S32 s_boom = 11000;
+static S32 s_facing = 0; /* body facing steered by A/D (0..4095) */
 static S32 s_synced = FALSE;
 static S32 s_lastCube = -2;
+
+#ifndef MODERN_TURN_SPEED
+#define MODERN_TURN_SPEED 64 /* body steer per frame while A/D held */
+#endif
 
 static void EnsureSynced(void) {
     if (NumCube != s_lastCube) {
@@ -34,82 +42,11 @@ static void EnsureSynced(void) {
         Modern_SyncFromWorld();
 }
 
-#ifndef MODERN_ROT_DIVISOR
-#define MODERN_ROT_DIVISOR 2
-#endif
-#ifndef MODERN_ROT_MIN_STEP
-#define MODERN_ROT_MIN_STEP 3
-#endif
-#ifndef MODERN_ROT_THRESHOLD
-#define MODERN_ROT_THRESHOLD 10
-#endif
-
 /* Iso screen-up — same constant as CamRel (LongProjectPointIso). */
 #define MODERN_ISO_FORWARD CAMREL_ISO_SCREEN_UP
 
 static S32 Wrap4096(S32 a) {
     return a & 4095;
-}
-
-static S32 LerpBeta(S32 current, S32 target) {
-    S32 cur = Wrap4096(current);
-    S32 tgt = Wrap4096(target);
-    S32 diff = tgt - cur;
-    if (diff > 2048)
-        diff -= 4096;
-    if (diff < -2048)
-        diff += 4096;
-    if (diff <= MODERN_ROT_THRESHOLD && diff >= -MODERN_ROT_THRESHOLD)
-        return tgt;
-    S32 step = diff / MODERN_ROT_DIVISOR;
-    if (step >= 0 && step < MODERN_ROT_MIN_STEP)
-        step = (diff > 0) ? MODERN_ROT_MIN_STEP : -MODERN_ROT_MIN_STEP;
-    else if (step < 0 && step > -MODERN_ROT_MIN_STEP)
-        step = -MODERN_ROT_MIN_STEP;
-    return Wrap4096(cur + step);
-}
-
-static S32 KeyboardDegrees(U32 joyBits) {
-    S32 up = (joyBits & I_UP) != 0;
-    S32 down = (joyBits & I_DOWN) != 0;
-    S32 left = (joyBits & I_LEFT) != 0;
-    S32 right = (joyBits & I_RIGHT) != 0;
-    if (up && down) {
-        up = 0;
-        down = 0;
-    }
-    if (left && right) {
-        left = 0;
-        right = 0;
-    }
-    if (!up && !down && !left && !right)
-        return -1;
-    if (up && right)
-        return 45;
-    if (up && left)
-        return 135;
-    if (down && left)
-        return 225;
-    if (down && right)
-        return 315;
-    if (up)
-        return 90;
-    if (left)
-        return 180;
-    if (down)
-        return 270;
-    return 0;
-}
-
-/* Stick/key degrees (0=east, 90=screen-up) → offset from view-forward.
-   Left = +1024 (engine turn-left), right = −1024. */
-static S32 DegreesToOffset(float deg) {
-    float wrapped = deg;
-    while (wrapped < 0.0f)
-        wrapped += 360.0f;
-    while (wrapped >= 360.0f)
-        wrapped -= 360.0f;
-    return (S32)lroundf((wrapped - 90.0f) * (4096.0f / 360.0f)) & 4095;
 }
 
 static S32 StickPastDeadzone(S16 *outX, S16 *outY) {
@@ -146,13 +83,6 @@ static S32 EdgeBlocks(T_OBJET *ptrobj) {
     return FALSE;
 }
 
-/* View-forward used for locomotion this frame. */
-static S32 ViewForward(void) {
-    if (CubeMode != CUBE_EXTERIEUR)
-        return MODERN_ISO_FORWARD;
-    return s_yaw;
-}
-
 S32 Modern_Active(void) {
     if (!ModernEnabled)
         return FALSE;
@@ -167,6 +97,7 @@ S32 Modern_OwnsLeftStick(void) {
 
 void Modern_SyncFromWorld(void) {
     T_OBJ_3D *hero = &ListObjet[NUM_PERSO].Obj;
+    s_facing = Wrap4096(hero->Beta);
     /* Prefer current BetaCam look if it looks initialised; else face hero. */
     if (CubeMode == CUBE_EXTERIEUR) {
         s_yaw = Wrap4096(2048 - BetaCam);
@@ -189,8 +120,8 @@ void Modern_SyncFromWorld(void) {
 }
 
 void Modern_Recenter(void) {
-    T_OBJ_3D *hero = &ListObjet[NUM_PERSO].Obj;
-    s_yaw = Wrap4096(hero->Beta);
+    /* Snap free-look behind the body facing. */
+    s_yaw = Wrap4096(s_facing);
     FirstTime = AFF_ALL_FLIP;
 }
 
@@ -321,59 +252,143 @@ void Modern_ApplyCamera(void) {
 
 S32 Modern_TryDrive(void *p) {
     T_OBJET *ptrobj = (T_OBJET *)p;
-    S16 lx, ly;
-    float deg;
-    S32 keyDeg;
+    S16 lx = 0, ly = 0;
     S32 fromStick;
-    S32 fwd;
-    S32 target;
-    S32 backpedal;
+    S32 wantFwd, wantBack, wantLeft, wantRight;
+    S32 strafeL, strafeR;
+    S32 steering;
+    S32 moving;
     S32 allowWalk;
+    S32 mx, mz;
+    S32 hasMove;
 
     if (EdgeBlocks(ptrobj))
         return FALSE;
     EnsureSynced();
 
-    keyDeg = KeyboardDegrees(Input & (I_UP | I_DOWN | I_LEFT | I_RIGHT));
+    /* Keyboard layout (KBM pack):
+         W/S  — walk forward / backpedal along body facing
+         A/D  — steer (turn body)
+         Q/E  — strafe left / right
+       Left stick: Y = forward/back, X = steer (same model). Camera is mouse /
+       right stick only — movement is NOT camera-relative WASD. */
+    wantFwd = (Input & I_UP) != 0;
+    wantBack = (Input & I_DOWN) != 0;
+    wantLeft = (Input & I_LEFT) != 0;
+    wantRight = (Input & I_RIGHT) != 0;
+    strafeL = CheckKey(K_Q) ? 1 : 0;
+    strafeR = CheckKey(K_E) ? 1 : 0;
+
     fromStick = StickPastDeadzone(&lx, &ly);
-    if (keyDeg >= 0) {
-        deg = (float)keyDeg;
-        fromStick = FALSE;
-    } else if (fromStick) {
-        deg = atan2f((float)-ly, (float)lx) * (180.0f / (float)M_PI);
-    } else {
-        return FALSE;
+    if (fromStick) {
+        /* Stick overrides digital steer/forward when deflected on that axis. */
+        if (lx < -JoystickDeadzone / 2)
+            wantLeft = 1;
+        else if (lx > JoystickDeadzone / 2)
+            wantRight = 1;
+        else {
+            wantLeft = 0;
+            wantRight = 0;
+        }
+        if (ly < -JoystickDeadzone / 2) /* SDL Y+ down → up is forward */
+            wantFwd = 1;
+        else if (ly > JoystickDeadzone / 2)
+            wantBack = 1;
+        else {
+            wantFwd = 0;
+            wantBack = 0;
+        }
     }
 
-    fwd = ViewForward();
-    backpedal = !fromStick && keyDeg == 270;
-    if (backpedal)
-        target = fwd;
-    else
-        target = Wrap4096(fwd + DegreesToOffset(deg));
+    if (wantFwd && wantBack) {
+        wantFwd = 0;
+        wantBack = 0;
+    }
+    if (wantLeft && wantRight) {
+        wantLeft = 0;
+        wantRight = 0;
+    }
+    if (strafeL && strafeR) {
+        strafeL = 0;
+        strafeR = 0;
+    }
+
+    steering = wantLeft || wantRight;
+    moving = wantFwd || wantBack || strafeL || strafeR;
+    if (!steering && !moving)
+        return FALSE;
 
     if (Jumping & 1023) {
         LastJoyFlag = FALSE;
         return TRUE;
     }
 
-    ptrobj->Obj.Beta = LerpBeta(ptrobj->Obj.Beta, target);
+    /* Steer body facing. */
+    if (wantLeft)
+        s_facing = Wrap4096(s_facing + MODERN_TURN_SPEED);
+    if (wantRight)
+        s_facing = Wrap4096(s_facing - MODERN_TURN_SPEED);
 
     allowWalk = (!(Input & I_FIRE) || ActionNormal);
-    if (allowWalk) {
-        if (Pushing) {
-            InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
-        } else if (Input & I_ESQUIVE) {
-            if (ptrobj->FlagAnim != ANIM_ALL_THEN)
-                InitAnim(backpedal ? GEN_ANIM_ESQUIVE_ARRIERE
-                                   : GEN_ANIM_ESQUIVE_AVANT,
-                         ANIM_ALL_THEN, NUM_PERSO);
-        } else if (backpedal) {
-            InitAnim(GEN_ANIM_RECULE, ANIM_REPEAT, NUM_PERSO);
-        } else {
-            InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
+
+    if (moving && allowWalk) {
+        /* Compose a ground move vector from forward/back + strafe, relative to
+           body facing (not the camera). */
+        mx = 0;
+        mz = 0;
+        hasMove = 0;
+        if (wantFwd) {
+            Rotate(0, 1024, s_facing);
+            mx += X0;
+            mz += Z0;
+            hasMove = 1;
         }
-        LastJoyFlag = TRUE;
+        if (wantBack && !wantFwd) {
+            /* Pure back: face body forward and play RECULE. */
+            ptrobj->Obj.Beta = s_facing;
+            if (Pushing)
+                InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
+            else if (Input & I_ESQUIVE) {
+                if (ptrobj->FlagAnim != ANIM_ALL_THEN)
+                    InitAnim(GEN_ANIM_ESQUIVE_ARRIERE, ANIM_ALL_THEN, NUM_PERSO);
+            } else
+                InitAnim(GEN_ANIM_RECULE, ANIM_REPEAT, NUM_PERSO);
+            LastJoyFlag = TRUE;
+            return TRUE;
+        }
+        if (strafeL) {
+            Rotate(0, 1024, Wrap4096(s_facing + 1024));
+            mx += X0;
+            mz += Z0;
+            hasMove = 1;
+        }
+        if (strafeR) {
+            Rotate(0, 1024, Wrap4096(s_facing - 1024));
+            mx += X0;
+            mz += Z0;
+            hasMove = 1;
+        }
+
+        if (hasMove) {
+            ptrobj->Obj.Beta = GetAngle2D(0, 0, mx, mz) & 4095;
+            if (Pushing)
+                InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
+            else if (Input & I_ESQUIVE) {
+                if (ptrobj->FlagAnim != ANIM_ALL_THEN)
+                    InitAnim(GEN_ANIM_ESQUIVE_AVANT, ANIM_ALL_THEN, NUM_PERSO);
+            } else
+                InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
+            LastJoyFlag = TRUE;
+            return TRUE;
+        }
     }
+
+    /* Steer only — turn-in-place anims, body facing already updated. */
+    ptrobj->Obj.Beta = s_facing;
+    if (wantLeft)
+        InitAnim(GEN_ANIM_GAUCHE, ANIM_REPEAT, NUM_PERSO);
+    else if (wantRight)
+        InitAnim(GEN_ANIM_DROITE, ANIM_REPEAT, NUM_PERSO);
+    LastJoyFlag = TRUE;
     return TRUE;
 }

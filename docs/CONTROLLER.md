@@ -68,17 +68,19 @@ meaningful while it is tuned.
 
 Enables the **MODERN** camera + locomotion path ([SOURCES/MODERN.CPP](../SOURCES/MODERN.CPP))
 — a from-scratch third-person implementation that does **not** reuse FollowCam’s
-behind-hero `AddBetaCam` model or CamRel. Independent yaw/pitch own
-`SetFollowCamera`; WASD/stick move in that camera’s ground plane.
+behind-hero `AddBetaCam` model or CamRel. Mouse free-look is independent;
+movement is body-relative with strafe (W/S move, A/D steer, Q/E strafe).
 
 | Input | Action |
 |-------|--------|
-| WASD (arrows still work) | Camera-relative move (S = backpedal) |
+| W / S | Walk forward / backpedal |
+| A / D | Steer (turn) |
+| Q / E | Strafe left / right |
 | Mouse / trackpad | Free look (orbit + tilt) |
 | Shift | Run |
 | LMB or Alt | Attack |
 | Space | Jump / comportement action |
-| E | Talk / search |
+| F | Talk / search |
 | Tab or I | Inventory |
 | H | Holomap |
 

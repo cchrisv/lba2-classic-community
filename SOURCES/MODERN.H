@@ -10,12 +10,13 @@ extern "C" {
 /* Modern third-person controls + camera (P2).
  *
  * Completely owns look and locomotion when enabled — does NOT reuse FollowCam's
- * behind-hero AddBetaCam model or CamRel's BetaCam patching. Independent yaw
- * (world look direction) and pitch drive SetFollowCamera; WASD/stick move in
- * that camera's ground plane.
+ * behind-hero AddBetaCam model or CamRel. Independent camera yaw/pitch drive
+ * SetFollowCamera. Locomotion is body-relative with strafe:
  *
- *   Exteriors: free-look orbit + camera-relative walk/backpedal
- *   Interiors: iso screen-relative walk only (classic iso pan kept)
+ *   W/S  walk / backpedal along facing
+ *   A/D  steer (turn facing)
+ *   Q/E  strafe
+ *   Mouse / right stick  free look
  *
  * Off by default. `kbm 1` turns this on.
  */

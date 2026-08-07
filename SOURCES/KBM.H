@@ -10,12 +10,14 @@ extern "C" {
 
 /* P2 modern keyboard+mouse pack — common third-person adventure layout.
  *
- *   WASD     camera-relative move (MODERN loco — not tank/CamRel)
- *   Mouse    free look (MODERN independent yaw/pitch camera)
+ *   W/S      walk forward / backpedal (body facing)
+ *   A/D      steer (turn body)
+ *   Q/E      strafe left / right
+ *   Mouse    free look (independent orbit camera)
  *   Shift    run
  *   LMB/Alt  attack
  *   Space    jump / comportement action
- *   E        talk / search
+ *   F        talk / search
  *   Tab / I  inventory
  *   H        holomap
  *

@@ -51,7 +51,7 @@ static const T_DEF_KEY KbmKeysModern[MAX_INPUT + 1] = {
     {K_CTRL, 0},                /* 5  I_COMPORTEMENT */
     {K_TAB, K_I},               /* 6  I_INVENTORY — Shift freed for run */
     {K_SPACE, K_NUMPAD_5},      /* 7  I_ACTION_M */
-    {K_E, K_GRAY_END},          /* 8  I_ACTION_ALWAYS — was W */
+    {K_F, K_GRAY_END},          /* 8  I_ACTION_ALWAYS — talk; E freed for strafe */
     {K_ENTER, K_NUMPAD_ENTER},  /* 9  I_RETURN */
     {K_F10, 0},                 /* 10 I_MENUS */
     {K_H, 0},                   /* 11 I_HOLOMAP — Tab moved to inventory */
@@ -78,7 +78,7 @@ static const T_DEF_KEY KbmKeysModern[MAX_INPUT + 1] = {
     {K_N, 0},
     {K_J, 0},
     {K_C, 0},
-    {K_F, 0},
+    {0, 0}, /* was K_F — now talk */
 };
 
 void Kbm_Apply(void) {
