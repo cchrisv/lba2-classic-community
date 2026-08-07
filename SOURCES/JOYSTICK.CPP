@@ -1,4 +1,5 @@
 #include "C_EXTERN.H"
+#include "CAMREL.H"
 
 #include "TOUCH_INPUT.H"
 
@@ -349,9 +350,17 @@ void UpdateJoystick(void) {
     s_lstickX = lx;
     s_lstickY = ly;
 
-    ApplyStickDirection(lx, ly, K_GAMEPAD_LSTICK_LEFT, K_GAMEPAD_LSTICK_RIGHT,
-                        K_GAMEPAD_LSTICK_UP, K_GAMEPAD_LSTICK_DOWN,
-                        &s_prevLeftDir);
+    // Left stick stays 8-way digital for bindings, EXCEPT while camera-relative
+    // locomotion owns it (P2): there OBJECT/CAMREL reads the raw axes and turns
+    // the hero toward a screen-space heading, so emitting LSTICK scancodes too
+    // would also feed the tank LEFT=turn / UP=forward path and fight it.
+    if (CamRel_OwnsLeftStick()) {
+        s_prevLeftDir = DIR_NEUTRAL;
+    } else {
+        ApplyStickDirection(lx, ly, K_GAMEPAD_LSTICK_LEFT, K_GAMEPAD_LSTICK_RIGHT,
+                            K_GAMEPAD_LSTICK_UP, K_GAMEPAD_LSTICK_DOWN,
+                            &s_prevLeftDir);
+    }
 
     // Right stick stays 8-way digital for bindings, EXCEPT while the analog
     // camera owns it (Auto camera in an exterior scene): there EXTFUNC reads the

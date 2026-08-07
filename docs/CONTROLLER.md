@@ -46,6 +46,23 @@ recenters behind the hero. Tunables in `lba2.cfg`:
 | `MouseCameraDivisor` | 4 | pixel-to-angle scaling (lower = faster, 1-16) |
 | `MouseCameraSmoothing` | 2 | orbit lerp (1 = snap, higher = laggier, 1-16) |
 
+### Gamepad left stick — camera-relative locomotion (P2, off by default)
+
+When `camrel 1` is set, exterior scenes take the left stick out of the 8-way
+digitiser and drive the hero from the raw axes ([SOURCES/CAMREL.CPP](../SOURCES/CAMREL.CPP)):
+the stick's screen-space direction becomes a target heading relative to
+`BetaCam`, the hero turns toward it with the same tight rotational lerp the
+manual camera orbit uses, and deflection walks forward. Keyboard and D-pad stay
+body-relative (tank). Climbing, vehicles, interiors, cinema, equipment modes (jetpack / protopack /
+…) and jetpack hover (`ARRIMAGE`) release the stick back to the digitiser so
+those shipping paths — which still read `I_UP` from Input before camrel runs —
+keep working. Mid-jump **keeps** ownership and freezes turn (matching
+`ManualRealAngle`'s jump freeze) so the digitiser cannot inject tank LEFT/RIGHT
+under the hero in the air. Camera zones keep ownership and use the zone's
+`BetaCam` — that *is* the per-state handling. Pair with `intent 1` for the full
+modern control pack (walk/run from stick magnitude). Off by default so Classic
+comparisons and AT-4 stay meaningful while it is tuned.
+
 ### Gamepad right stick
 
 In exterior Auto camera scenes the right stick orbits and tilts the camera
