@@ -2633,6 +2633,8 @@ void ReajustPos(U8 col) {
 /*──────────────────────────────────────────────────────────────────────────*/
 void ReceptionObj() {
     if (AnimNumObj == NUM_PERSO) {
+        S32 fallDist;
+
         if (APtObj->WorkFlags & SKATING)
             return;
 
@@ -2645,7 +2647,17 @@ void ReceptionObj() {
             return;
         }
 
-        if (StartYFalling - Nyw >= 16 * SIZE_BRICK_Y) { // trop haut mort directe
+        fallDist = StartYFalling - Nyw;
+
+        /* Modern Odyssey land: dust + roll-out / run-through. Hard falls
+           still take the classic damage path below. */
+        if (Modern_OwnsMotion() AND Modern_OnLand(fallDist)) {
+            StartYFalling = 0;
+            APtObj->WorkFlags &= ~FALLING;
+            return;
+        }
+
+        if (fallDist >= 16 * SIZE_BRICK_Y) { // trop haut mort directe
             InitHitExtraPof(APtObj->Obj.X,
                             APtObj->Obj.Y + APtObj->YMax + 1,
                             APtObj->Obj.Z,
@@ -2653,7 +2665,7 @@ void ReceptionObj() {
 
             APtObj->LifePoint = 0;
             InitAnim(GEN_ANIM_RECEPTION_2, ANIM_ALL_THEN, NUM_PERSO);
-        } else if (StartYFalling - Nyw >= 8 * SIZE_BRICK_Y) { // se fait mal
+        } else if (fallDist >= 8 * SIZE_BRICK_Y) { // se fait mal
             InitHitExtraPof(APtObj->Obj.X,
                             APtObj->Obj.Y + APtObj->YMax + 1,
                             APtObj->Obj.Z,
@@ -2661,7 +2673,7 @@ void ReceptionObj() {
 
             APtObj->LifePoint -= 5;
             InitAnim(GEN_ANIM_RECEPTION_2, ANIM_ALL_THEN, NUM_PERSO);
-        } else if (StartYFalling - Nyw > 1) { // reception normale
+        } else if (fallDist > 1) { // reception normale
             InitAnim(GEN_ANIM_RECEPTION, ANIM_ALL_THEN, NUM_PERSO);
         } else {
             InitAnim(GEN_ANIM_RIEN, ANIM_REPEAT, NUM_PERSO);
@@ -3536,6 +3548,18 @@ void DoAnim(U8 numobj) {
         validepos = FALSE;
     }
 
+    /* Odyssey velocity layer: modern owns hero displacement. Applies after
+       FALLING so air control is not frozen to OldX/OldZ. */
+    if (numobj == NUM_PERSO AND Modern_OwnsMotion()) {
+        Modern_ApplyMotion(OldX, OldY, OldZ, &Nxw, &Nyw, &Nzw);
+        if (Modern_OwnsAir()) {
+            /* Keep classic FALLING from re-freezing XZ next lines; landing
+               still detected via brick collision → ReceptionObj / MotionResult. */
+            APtObj->WorkFlags &= ~FALLING;
+            validepos = FALSE;
+        }
+    }
+
     /*──────────────────────────────────────────────────────────────────────────*/
     /* test CodeJeu Water, Electric And Roller  */
 
@@ -3795,6 +3819,9 @@ void DoAnim(U8 numobj) {
     APtObj->Obj.X = Nxw;
     APtObj->Obj.Y = Nyw;
     APtObj->Obj.Z = Nzw;
+
+    if (numobj == NUM_PERSO AND Modern_OwnsMotion())
+        Modern_MotionResult(Nxw - OldX, Nyw - OldY, Nzw - OldZ);
 
 findoanim:
 
@@ -4959,7 +4986,19 @@ S32 AffOneObject(T_SORT *pt) {
             SetClip(0, 0, ModeDesiredX - 1, FlagWater);
         }
 
-        aff = ObjectDisplay(&ptrobj->Obj);
+        /* Odyssey lean: display-only Alpha/Gamma. Restored immediately so the
+           Patch_Alpha assert in PERSO never sees a non-zero lean. */
+        if (numobj == NUM_PERSO AND Modern_OwnsMotion()) {
+            S32 saveA = ptrobj->Obj.Alpha;
+            S32 saveG = ptrobj->Obj.Gamma;
+            ptrobj->Obj.Alpha = saveA + Modern_LeanAlpha();
+            ptrobj->Obj.Gamma = saveG + Modern_LeanGamma();
+            aff = ObjectDisplay(&ptrobj->Obj);
+            ptrobj->Obj.Alpha = saveA;
+            ptrobj->Obj.Gamma = saveG;
+        } else {
+            aff = ObjectDisplay(&ptrobj->Obj);
+        }
 
         if (aff) /* objet pas tout clippé */
         {

@@ -80,6 +80,10 @@ typedef struct {
     U32 NbGroups;
 
     T_GROUP_INFO CurrentFrame[30];
+
+    /* Playback rate: 256 = 1.0. 0 treated as 256. Modern loco sets this so
+       stride cadence matches velocity; ObjectClear zeroes it. */
+    U32 AnimRate;
 } T_OBJ_3D;
 #pragma pack(pop)
 
