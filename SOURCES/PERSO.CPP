@@ -2642,7 +2642,7 @@ S32 WriteConfigFile(void) {
 
     DefFileBufferWriteValue("MenuMouse", FlagMenuMouse);
     DefFileBufferWriteValue("MouseCamera", FlagMouseCamera);
-    DefFileBufferWriteValue("MouseCameraDrag", FlagMouseCameraDrag);
+    DefFileBufferWriteValue("MouseCameraDrag", Kbm_MouseDragForPersist());
     DefFileBufferWriteValue("MouseSensitivityX", MouseCameraSensX);
     DefFileBufferWriteValue("MouseSensitivityY", MouseCameraSensY);
     DefFileBufferWriteValue("MouseInvertY", MouseCameraInvertY);
@@ -2652,7 +2652,7 @@ S32 WriteConfigFile(void) {
     DefFileBufferWriteValue("FollowCamDriftDivisor", FollowCamDriftDivisor);
     DefFileBufferWriteValue("FollowCamHDRecompose", FollowCamHDRecompose);
     DefFileBufferWriteValue("FollowCamHDExcessCap", FollowCamHDExcessCap);
-    DefFileBufferWriteValue("FollowCamHDPitchGain", FollowCamHDPitchGain);
+    DefFileBufferWriteValue("FollowCamHDPitchGain", Kbm_HdPitchForPersist());
     DefFileBufferWriteValue("FollowCamHDDistGain", FollowCamHDDistGain);
     DefFileBufferWriteValue("FollowCamHDLeanGain", FollowCamHDLeanGain);
     DefFileBufferWriteValue("FollowCamGround", FollowCamGround);

@@ -3,14 +3,14 @@
 #include "C_EXTERN.H"
 #include "CAMREL.H"
 #include "INPUT_INTENT.H"
-#include "INPUT.H"
 #include "FOLLOWCAM_CFG.H"
+#include "GAMEMENU_MOUSE.H"
+#include "CONSOLE/CONSOLE.H"
 
 #include "3DEXT/VAR_EXT.H"
 
 #include <SYSTEM/KEYBOARD_KEYS.H>
 #include <SYSTEM/MOUSE.H>
-#include <SYSTEM/INPUT.H> /* InitInput via DefineInputKeys chain */
 
 #include <string.h>
 
@@ -26,6 +26,16 @@ S32 KbmPackEnabled = FALSE;
 #define KBM_SHOULDER_ALPHA 200
 #define KBM_SHOULDER_DIST 11000
 #define KBM_HD_PITCH_GAIN 40
+
+/* Session snapshot so the pack never persists remaps / mouse mode into
+   lba2.cfg (WriteInputConfig / WriteConfigFile consult these). */
+static S32 s_haveSaved = FALSE;
+static T_DEF_KEY s_savedKeys[MAX_INPUT];
+static S32 s_savedMouseDrag;
+static S32 s_savedHdPitch;
+static S32 s_savedFollow;
+static S32 s_savedCamRel;
+static S32 s_savedIntent;
 
 /* Modern keyboard layout. Arrows stay on Key2 so a pad-less player can still
    use them. Conflicts with classic secondaries (S=save, W=talk) are cleared. */
@@ -69,6 +79,16 @@ static const T_DEF_KEY KbmKeysModern[MAX_INPUT + 1] = {
 };
 
 void Kbm_Apply(void) {
+    if (!s_haveSaved) {
+        memcpy(s_savedKeys, DefKeys, sizeof(T_DEF_KEY) * MAX_INPUT);
+        s_savedMouseDrag = FlagMouseCameraDrag;
+        s_savedHdPitch = FollowCamHDPitchGain;
+        s_savedFollow = FollowCamera;
+        s_savedCamRel = CamRelEnabled;
+        s_savedIntent = IntentLayerEnabled;
+        s_haveSaved = TRUE;
+    }
+
     memcpy(DefKeys, KbmKeysModern, sizeof(T_DEF_KEY) * MAX_INPUT);
     InitInput();
 
@@ -88,22 +108,54 @@ void Kbm_Apply(void) {
 }
 
 void Kbm_Restore(void) {
-    memcpy(DefKeys, DefKeysDefault95, sizeof(T_DEF_KEY) * MAX_INPUT);
+    if (s_haveSaved) {
+        memcpy(DefKeys, s_savedKeys, sizeof(T_DEF_KEY) * MAX_INPUT);
+        FlagMouseCameraDrag = s_savedMouseDrag;
+        FollowCamHDPitchGain = s_savedHdPitch;
+        FollowCamera = s_savedFollow;
+        CamRelEnabled = s_savedCamRel;
+        IntentLayerEnabled = s_savedIntent;
+        s_haveSaved = FALSE;
+    } else {
+        memcpy(DefKeys, DefKeysDefault95, sizeof(T_DEF_KEY) * MAX_INPUT);
+        CamRelEnabled = FALSE;
+        IntentLayerEnabled = FALSE;
+        FlagMouseCameraDrag = TRUE;
+        FollowCamHDPitchGain = FOLLOW_CAM_HD_PITCH_GAIN_DEFAULT;
+    }
     InitInput();
-
-    CamRelEnabled = FALSE;
-    IntentLayerEnabled = FALSE;
-    FlagMouseCameraDrag = TRUE; /* classic RMB-drag orbit */
-    FollowCamHDPitchGain = FOLLOW_CAM_HD_PITCH_GAIN_DEFAULT;
-    /* Leave FollowCamera / AlphaCam / boom as the player last set them. */
-
     KbmPackEnabled = FALSE;
 }
 
 void Kbm_AugmentInput(void) {
     if (!KbmPackEnabled)
         return;
-    /* Left mouse button → attack (I_THROW). Right button is free-look only. */
+    /* MainLoop-only call site; still skip the console and any menu that has
+       acquired the cursor so a UI click cannot fire I_THROW. */
+    if (Console_IsOpen())
+        return;
+    if (MenuMouse_GetRefCount() > 0)
+        return;
     if (Click & 1)
         Input |= I_THROW;
+}
+
+/* Keys / mouse-drag / HD pitch to persist: the pre-pack snapshot while the
+   pack is live, so a session `kbm 1` cannot rewrite the player's cfg. */
+const T_DEF_KEY *Kbm_KeysForPersist(void) {
+    if (KbmPackEnabled && s_haveSaved)
+        return s_savedKeys;
+    return DefKeys;
+}
+
+S32 Kbm_MouseDragForPersist(void) {
+    if (KbmPackEnabled && s_haveSaved)
+        return s_savedMouseDrag;
+    return FlagMouseCameraDrag;
+}
+
+S32 Kbm_HdPitchForPersist(void) {
+    if (KbmPackEnabled && s_haveSaved)
+        return s_savedHdPitch;
+    return FollowCamHDPitchGain;
 }

@@ -35,6 +35,9 @@ void MenuMouseAcquire(void) {
         return;
     s_menuMouseRefCount++;
     if (s_menuMouseRefCount == 1) {
+        /* Free-look (KBM pack / cam_mouse_drag 0) holds SDL relative mouse.
+           Menus need an absolute cursor, so drop relative capture on entry. */
+        SetWindowRelativeMouse(false);
         ShowMouseAfterFirstMotion();
     }
 }

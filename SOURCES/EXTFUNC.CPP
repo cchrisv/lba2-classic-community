@@ -10,6 +10,8 @@
 #include "C_EXTERN.H"
 #include "DIRECTORIES.H"
 #include "INPUT.H"
+#include "GAMEMENU_MOUSE.H"
+#include "CONSOLE/CONSOLE.H"
 
 #include <stdio.h>
 
@@ -2331,14 +2333,18 @@ S32 GereExtKeys(U32 key)
              * Disabled when mouse camera conditions not met. */
             static S32 prevRelative = 0;
             S32 wantRelative = 0;
-            if (FlagMouseCamera AND CubeMode == CUBE_EXTERIEUR)
+            /* No free-look capture while a menu owns the cursor or the console
+               is open — otherwise ESC/options fight the orbit grab. */
+            if (FlagMouseCamera AND CubeMode == CUBE_EXTERIEUR
+                    AND MenuMouse_GetRefCount() == 0 AND !Console_IsOpen())
                 wantRelative = FlagMouseCameraDrag ? (Click & 2) : 1;
             if (wantRelative != prevRelative) {
                 SetWindowRelativeMouse(wantRelative ? true : false);
                 prevRelative = wantRelative;
             }
         }
-        if (FlagMouseCamera AND CubeMode == CUBE_EXTERIEUR) {
+        if (FlagMouseCamera AND CubeMode == CUBE_EXTERIEUR
+                AND MenuMouse_GetRefCount() == 0 AND !Console_IsOpen()) {
             ManageMouse();
 
             S32 orbitActive = FlagMouseCameraDrag ? (Click & 2) : 1;

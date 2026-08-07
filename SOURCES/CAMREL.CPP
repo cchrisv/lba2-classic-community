@@ -116,6 +116,7 @@ S32 CamRel_LerpBeta(S32 current, S32 target, S32 divisor, S32 minStep,
 #include "JOYSTICK.H"
 #include "INPUT.H"
 #include "OBJECT.H"
+#include "KBM.H"
 
 #include "3DEXT/VAR_EXT.H"
 
@@ -146,7 +147,10 @@ static S32 StickPastDeadzone(S16 *outX, S16 *outY) {
 static S32 EdgeModeBlocks(T_OBJET *ptrobj) {
     if (!CamRelEnabled)
         return TRUE;
-    if (CubeMode != CUBE_EXTERIEUR)
+    /* Interiors stay tank unless the modern KBM pack is on — then WASD is
+       screen-relative against the iso view's BetaCam, matching the pack's
+       advertised layout indoors and outdoors. */
+    if (CubeMode != CUBE_EXTERIEUR && !KbmPackEnabled)
         return TRUE;
     if (CinemaMode)
         return TRUE;
