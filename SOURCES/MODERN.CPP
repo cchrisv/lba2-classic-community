@@ -41,17 +41,17 @@ static S32 s_groundSettling = 0;
 static S32 s_prevJumpKey = 0;
 static S32 s_lookIdleFrames = 0;
 static S32 s_wasMoving = 0;
-static S32 s_pendingRun = -1; /* -1 none; else C_NORMAL / C_SPORTIF deferred */
 
-/* Turn lerp — softer than CamRel's divisor 2 so Mario face-and-run isn't snappy. */
+/* Turn lerp — divisor 3 splits the difference between CamRel's snappy 2 and
+   the floaty 5 that made outdoor feel disconnected from the keys. */
 #ifndef MODERN_ROT_DIVISOR
-#define MODERN_ROT_DIVISOR 5
+#define MODERN_ROT_DIVISOR 3
 #endif
 #ifndef MODERN_ROT_MIN_STEP
-#define MODERN_ROT_MIN_STEP 4
+#define MODERN_ROT_MIN_STEP 6
 #endif
 #ifndef MODERN_ROT_THRESHOLD
-#define MODERN_ROT_THRESHOLD 12
+#define MODERN_ROT_THRESHOLD 10
 #endif
 
 /* Lakitu: only while holding pure camera-forward. Lateral input + yaw follow
@@ -139,37 +139,23 @@ static S32 InJumpAnim(T_OBJET *ptrobj) {
 }
 
 /* File3D sync for scripts (LF_COMPORTEMENT_HERO). Not a comportement wheel.
-   SetComportement reloads body/anim — defer while busy so Shift doesn't hitch
-   every press mid-stride. */
-static void SyncRunFile3D(S32 runHeld, S32 busy) {
+   Swaps immediately — even mid-stride — so Shift toggles run while moving
+   (Mario). Only fires on an actual state change, so no repeated reload hitch.
+   MARCHE is re-inited by the caller right after, keeping the stride alive
+   through the File3D swap. */
+static void SyncRunFile3D(S32 runHeld) {
     S32 want;
 
     if (Comportement != C_NORMAL AND Comportement != C_SPORTIF)
         return;
+    /* Never swap mid-jump: SetComportement resets the anim and would eat
+       the SAUTE displacement. */
+    if (Jumping & 1023)
+        return;
 
     want = runHeld ? C_SPORTIF : C_NORMAL;
-    if ((S32)Comportement == want) {
-        s_pendingRun = -1;
-        return;
-    }
-    if (busy) {
-        s_pendingRun = want;
-        return;
-    }
-    SetComportement((U8)want);
-    s_pendingRun = -1;
-}
-
-static void ApplyPendingRun(void) {
-    if (s_pendingRun < 0)
-        return;
-    if (Comportement != C_NORMAL AND Comportement != C_SPORTIF) {
-        s_pendingRun = -1;
-        return;
-    }
-    if ((S32)Comportement != s_pendingRun)
-        SetComportement((U8)s_pendingRun);
-    s_pendingRun = -1;
+    if ((S32)Comportement != want)
+        SetComportement((U8)want);
 }
 
 static void TryJump(T_OBJET *ptrobj) {
@@ -275,7 +261,6 @@ void Modern_SyncFromWorld(void) {
     s_prevJumpKey = 0;
     s_lookIdleFrames = 0;
     s_wasMoving = 0;
-    s_pendingRun = -1;
 }
 
 void Modern_Recenter(void) {
@@ -497,8 +482,6 @@ S32 Modern_UpdatePlayer(void *p) {
     S32 moveYaw;
     S32 attacking;
     S32 keyDeg;
-    S32 isIso;
-    S32 backpedal;
     S32 hasCamMove;
     S32 target;
     S32 pureForward;
@@ -549,23 +532,17 @@ S32 Modern_UpdatePlayer(void *p) {
         hasCamMove = 1;
     }
 
-    isIso = (CubeMode != CUBE_EXTERIEUR);
-    moveYaw = isIso ? MODERN_ISO_FORWARD : s_yaw;
+    /* Mario everywhere: every direction is face-and-run, indoors included.
+       The iso S-backpedal special case read as "walking backwards all the
+       time" — RECULE while facing away from the camera. */
+    moveYaw = (CubeMode == CUBE_EXTERIEUR) ? s_yaw : MODERN_ISO_FORWARD;
 
-    /* Indoors: pure S backpedals (CamRel / iso convention). Outdoors Mario:
-       S is face-and-run toward camera. */
-    backpedal = isIso && !fromStick && keyDeg == 270;
-
-    /* Apply deferred run swap while idle so Shift doesn't hitch mid-stride. */
-    if (!hasCamMove && !strafeL && !strafeR)
-        ApplyPendingRun();
-    SyncRunFile3D(ShiftDown(), hasCamMove || strafeL || strafeR || s_wasMoving);
+    /* Shift run: swap File3D now (works while moving); MARCHE is re-inited
+       just below so the stride continues with the new anim set. */
+    SyncRunFile3D(ShiftDown());
 
     if (hasCamMove) {
-        if (backpedal)
-            target = moveYaw;
-        else
-            target = CamRel_TargetBeta(moveYaw, deg);
+        target = CamRel_TargetBeta(moveYaw, deg);
 
         s_facing = target;
         ptrobj->Obj.Beta = CamRel_LerpBeta(ptrobj->Obj.Beta, target,
@@ -577,12 +554,8 @@ S32 Modern_UpdatePlayer(void *p) {
             InitAnim(GEN_ANIM_POUSSE, ANIM_TEMPO, NUM_PERSO);
         else if (Input & I_ESQUIVE) {
             if (ptrobj->FlagAnim != ANIM_ALL_THEN)
-                InitAnim(backpedal ? GEN_ANIM_ESQUIVE_ARRIERE
-                                   : GEN_ANIM_ESQUIVE_AVANT,
-                         ANIM_ALL_THEN, NUM_PERSO);
-        } else if (backpedal)
-            InitAnim(GEN_ANIM_RECULE, ANIM_REPEAT, NUM_PERSO);
-        else
+                InitAnim(GEN_ANIM_ESQUIVE_AVANT, ANIM_ALL_THEN, NUM_PERSO);
+        } else
             InitAnim(GEN_ANIM_MARCHE, ANIM_REPEAT, NUM_PERSO);
 
         pureForward = !fromStick && keyDeg == 90;
